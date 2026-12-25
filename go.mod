@@ -3,8 +3,8 @@ module galben.org/node/internal/p2p/discovery
 go 1.27.4
 
 require (
-	galben.org/node/internal/monetary v0.0.0-20261225201429-404b2073dcfe // indirect
-	galben.org/node/internal/poas/pow v0.0.0-20261225201502-22d4be300c75 // indirect
+	galben.org/node/internal/monetary v0.0.0-20261225221746-9c14a0357753 // indirect
+	galben.org/node/internal/poas/pow v0.0.0-20261225222104-b4a3a846172f // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1 // indirect
@@ -64,7 +64,7 @@ require (
 )
 
 require (
-	galben.org/node/internal/protocol v0.0.0-20261225202206-94c5d2d5be39
+	galben.org/node/internal/protocol v0.0.0-20261225221746-1976f23224a2
 	github.com/libp2p/go-libp2p v0.55.0
 	github.com/libp2p/go-libp2p-kad-dht v0.43.1
 )

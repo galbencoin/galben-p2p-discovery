@@ -64,7 +64,7 @@ require (
 )
 
 require (
-	galben.org/node/internal/protocol v0.0.0-20261225221746-1976f23224a2
+	galben.org/node/internal/protocol v0.0.0-20261225223135-e2179a404bc5
 	github.com/libp2p/go-libp2p v0.55.0
 	github.com/libp2p/go-libp2p-kad-dht v0.43.1
 )

@@ -4,12 +4,16 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	rng "math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"sync"
+	"syscall"
 	"time"
 
 	"galben.org/node/internal/protocol"
@@ -25,6 +29,10 @@ import (
 var bootstrap = map[protocol.NetworkMode][]string{protocol.TestNetwork: {}, protocol.ProductionNetwork: {}}
 
 func Identity(dir string) (crypto.PrivKey, error) {
+	return identity(dir, os.Link)
+}
+
+func identity(dir string, link func(string, string) error) (crypto.PrivKey, error) {
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return nil, e
 	}
@@ -44,15 +52,53 @@ func Identity(dir string) (crypto.PrivKey, error) {
 	if e != nil {
 		return nil, e
 	}
-	f, e := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	f, e := os.CreateTemp(dir, ".peer.key-*")
 	if e != nil {
 		return nil, e
 	}
-	if _, e = f.Write(b); e != nil {
-		f.Close()
-		return nil, e
+	n, e := f.Write(b)
+	if e == nil && n != len(b) {
+		e = io.ErrShortWrite
 	}
-	return k, f.Close()
+	if e == nil {
+		e = f.Sync()
+	}
+	if e = errors.Join(e, f.Close()); e != nil {
+		return nil, errors.Join(e, os.Remove(f.Name()))
+	}
+
+	// Link publishes the closed file without replacing a concurrent winner.
+	e = link(f.Name(), path)
+	cleanup := os.Remove(f.Name())
+	if e != nil && !os.IsExist(e) {
+		return nil, errors.Join(e, cleanup)
+	}
+	if err := errors.Join(cleanup, syncIdentityDir(dir)); err != nil {
+		return nil, err
+	}
+	if e != nil {
+		b, e = os.ReadFile(path)
+		if e != nil {
+			return nil, e
+		}
+		return crypto.UnmarshalPrivateKey(b)
+	}
+	return k, nil
+}
+
+func syncIdentityDir(dir string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	d, e := os.Open(dir)
+	if e != nil {
+		return e
+	}
+	e = d.Sync()
+	if errors.Is(e, errors.ErrUnsupported) || errors.Is(e, syscall.EINVAL) {
+		e = nil
+	}
+	return errors.Join(e, d.Close())
 }
 
 type item struct {

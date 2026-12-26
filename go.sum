@@ -10,6 +10,8 @@ galben.org/node/internal/identity v0.0.0-20261225222027-f69655024730 h1:cOsKkf11
 galben.org/node/internal/identity v0.0.0-20261225222027-f69655024730/go.mod h1:4zzvl1SZO8nFPHAkEre6CfPl9r5zs3p6yVgzjfc5W8Q=
 galben.org/node/internal/monetary v0.0.0-20261225221746-9c14a0357753 h1:Qf2MieRF1Zf4ElhSe5AuHFNouOmYFRFVy6CiR/ZBluk=
 galben.org/node/internal/monetary v0.0.0-20261225221746-9c14a0357753/go.mod h1:PrWB3RSZEumJzD/JnLqaYAN8OsftocjbxIWpVCURv7M=
+galben.org/node/internal/p2p/peers v0.0.0-20261226131453-0bbfcc41aa55 h1:s7GpjCOGIaJu/dmEIWLVfnMYjUnE5Su/glJAqdQ4Uy0=
+galben.org/node/internal/p2p/peers v0.0.0-20261226131453-0bbfcc41aa55/go.mod h1:BMJPgiXV7xjj/LZcLCpVxqVSC8MdyuBKOZChlIU3lyM=
 galben.org/node/internal/poas/asr v0.0.0-20261225221746-2249f3c34341 h1:AWfZY9cBb8NXO+j5WycoozASXTHe+fMyWNoum1Z/VeA=
 galben.org/node/internal/poas/asr v0.0.0-20261225221746-2249f3c34341/go.mod h1:LBCoWqdPmpkgSB2SHLzEneXiSZT1rq+p4MXXSgLvx9g=
 galben.org/node/internal/poas/pos v0.0.0-20261225222059-fe41814ba6f7 h1:8IxTbdtLXHYbLXnM4LqC04QeykhZwlfyFZftYYO9QQc=
@@ -170,6 +172,8 @@ github.com/pion/logging v0.2.4 h1:tTew+7cmQ+Mc1pTBLKH2puKsOvhm32dROumOZ655zB8=
 github.com/pion/logging v0.2.4/go.mod h1:DffhXTKYdNZU+KtJ5pyQDjvOAh/GsNSyv1lbkFbe3so=
 github.com/pion/mdns/v2 v2.0.7 h1:c9kM8ewCgjslaAmicYMFQIde2H9/lrZpjBkN8VwoVtM=
 github.com/pion/mdns/v2 v2.0.7/go.mod h1:vAdSYNAT0Jy3Ru0zl2YiW3Rm/fJCwIeM0nToenfOJKA=
+github.com/pion/mdns/v2 v2.2.2 h1:qq9Kj3PnjF0mfSwd8Icu0CXy5aoYdQKnNUIsGPeUpgk=
+github.com/pion/mdns/v2 v2.2.2/go.mod h1:ZX5f0AAH1D6TOjdjvcBORZZHaZuG0t9+br78lHEwiJ4=
 github.com/pion/randutil v0.1.0 h1:CFG1UdESneORglEsnimhUjf33Rwjubwj6xfiOXBa3mA=
 github.com/pion/randutil v0.1.0/go.mod h1:XcJrSMMbbMRhASFVOlj/5hQial/Y8oH/HVo7TBZq+j8=
 github.com/pion/rtcp v1.2.16 h1:fk1B1dNW4hsI78XUCljZJlC4kZOPk67mNRuQ0fcEkSo=
@@ -188,6 +192,8 @@ github.com/pion/transport/v3 v3.0.7 h1:iRbMH05BzSNwhILHoBoAPxoB9xQgOaJk+591KC9P1
 github.com/pion/transport/v3 v3.0.7/go.mod h1:YleKiTZ4vqNxVwh77Z0zytYi7rXHl7j6uPLGhhz9rwo=
 github.com/pion/transport/v4 v4.0.2 h1:ifYlPqNwsy6aKQ9y8yzxXlHae5431ZrH2avkD/Rn6Tk=
 github.com/pion/transport/v4 v4.0.2/go.mod h1:06hFI+jCFcok2X2MekVufNZ/uzNZXivGBPfviSVcjgM=
+github.com/pion/transport/v5 v5.1.7 h1:cE0CkAEx6jEco/XExkh5Ghv6y0YPoGIKlORQrpktkfs=
+github.com/pion/transport/v5 v5.1.7/go.mod h1:Qxw6fCEjFWQkRDZOhS4Vf+neJBcihauvA3uyEa1J1F0=
 github.com/pion/turn/v4 v4.0.2 h1:ZqgQ3+MjP32ug30xAbD6Mn+/K4Sxi3SdNOTFf+7mpps=
 github.com/pion/turn/v4 v4.0.2/go.mod h1:pMMKP/ieNAG/fN5cZiN4SDuyKsXtNTr0ccN7IToA1zs=
 github.com/pion/webrtc/v4 v4.1.2 h1:mpuUo/EJ1zMNKGE79fAdYNFZBX790KE7kQQpLMjjR54=

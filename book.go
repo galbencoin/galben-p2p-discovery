@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"galben.org/node/internal/p2p/peers"
 	"galben.org/node/internal/protocol"
 	dht "github.com/libp2p/go-libp2p-kad-dht"
 	"github.com/libp2p/go-libp2p/core/crypto"
@@ -106,16 +107,20 @@ type item struct {
 	Info                   peer.AddrInfo
 	Success, Attempt, Next time.Time
 	Failures               int
+	mdns                   peer.AddrInfo
 }
 type Book struct {
-	logger *slog.Logger
-	mu     sync.Mutex
-	saveMu sync.Mutex
-	path   string
-	limit  int
-	items  map[peer.ID]item
-	seeds  []peer.AddrInfo
-	DHT    *dht.IpfsDHT
+	self      peer.ID
+	explicit  map[peer.ID]bool
+	localOnly bool
+	logger    *slog.Logger
+	mu        sync.Mutex
+	saveMu    sync.Mutex
+	path      string
+	limit     int
+	items     map[peer.ID]item
+	seeds     []peer.AddrInfo
+	DHT       *dht.IpfsDHT
 }
 
 func Open(ctx context.Context, h host.Host, dir string, c protocol.NetworkConfig, limit int) (*Book, error) {
@@ -123,10 +128,34 @@ func Open(ctx context.Context, h host.Host, dir string, c protocol.NetworkConfig
 }
 
 func OpenWithLogger(ctx context.Context, h host.Host, dir string, c protocol.NetworkConfig, limit int, logger *slog.Logger) (*Book, error) {
+	return OpenWithPolicy(ctx, h, dir, c, limit, false, logger)
+}
+
+func OpenWithPolicy(ctx context.Context, h host.Host, dir string, c protocol.NetworkConfig, limit int, localOnly bool, logger *slog.Logger) (*Book, error) {
+	return OpenWithBootstrap(ctx, h, dir, c, limit, localOnly, logger, nil)
+}
+
+func OpenWithBootstrap(ctx context.Context, h host.Host, dir string, c protocol.NetworkConfig, limit int, localOnly bool, logger *slog.Logger, addresses []string) (*Book, error) {
+	if localOnly && (c.Mode != protocol.TestNetwork || protocol.CompiledNetworkMode != protocol.TestNetwork) {
+		return nil, errors.New("local-only P2P is available only in testnet")
+	}
+	if len(addresses) != 0 && c.Mode != protocol.TestNetwork {
+		return nil, errors.New("explicit P2P bootstrap is available only in testnet")
+	}
+	configured, e := parseBootstrap(addresses, localOnly, limit)
+	if e != nil {
+		return nil, e
+	}
 	if logger != nil {
 		logger = logger.With("component", "discovery")
 	}
-	b := &Book{logger: logger, path: filepath.Join(dir, "peers.json"), limit: limit, items: map[peer.ID]item{}}
+	b := &Book{self: h.ID(), explicit: make(map[peer.ID]bool), localOnly: localOnly, logger: logger, path: filepath.Join(dir, "peers.json"), limit: limit, items: map[peer.ID]item{}}
+	for _, info := range configured {
+		if info.ID != b.self {
+			b.explicit[info.ID] = true
+			b.seeds = append(b.seeds, info)
+		}
+	}
 	data, e := os.ReadFile(b.path)
 	if e == nil {
 		var list []item
@@ -134,6 +163,15 @@ func OpenWithLogger(ctx context.Context, h host.Host, dir string, c protocol.Net
 			return nil, e
 		}
 		for _, v := range list {
+			if v.Info.ID == b.self {
+				continue
+			}
+			if b.localOnly {
+				v.Info.Addrs = peers.LoopbackAddresses(v.Info.Addrs)
+				if len(v.Info.Addrs) == 0 {
+					continue
+				}
+			}
 			if len(b.items) < limit && time.Since(v.Success) < 30*24*time.Hour {
 				b.items[v.Info.ID] = v
 			}
@@ -141,15 +179,32 @@ func OpenWithLogger(ctx context.Context, h host.Host, dir string, c protocol.Net
 	} else if !os.IsNotExist(e) {
 		return nil, e
 	}
+	// Local mode uses configured and remembered loopback peers, never the DHT.
+	if b.localOnly {
+		return b, nil
+	}
+	var integrated []peer.AddrInfo
 	for _, s := range bootstrap[c.Mode] {
 		a, e := peer.AddrInfoFromString(s)
 		if e != nil {
 			return nil, e
 		}
-		b.seeds = append(b.seeds, *a)
+		if a.ID != b.self {
+			integrated = append(integrated, *a)
+		}
 	}
+	integrated = mergePeerInfos(integrated)
+	b.seeds = mergePeerInfos(b.seeds, integrated)
+	var dhtSeeds []peer.AddrInfo
+	for _, info := range integrated {
+		if !b.explicit[info.ID] {
+			dhtSeeds = append(dhtSeeds, info)
+		}
+	}
+	// Explicit seeds are dialed by the book, under its normal retry and
+	// outbound limits, rather than the DHT bootstrap worker.
 	prefix := lp.ID(fmt.Sprintf("/galben/%x/kad", c.ChainID))
-	b.DHT, e = dht.New(h, dht.ProtocolPrefix(prefix), dht.Mode(dht.ModeAuto), dht.DisableValues(), dht.DisableProviders(), dht.BootstrapPeers(b.seeds...))
+	b.DHT, e = dht.New(h, dht.ProtocolPrefix(prefix), dht.Mode(dht.ModeAuto), dht.DisableValues(), dht.DisableProviders(), dht.BootstrapPeers(dhtSeeds...))
 	if e != nil {
 		return nil, e
 	}
@@ -160,8 +215,14 @@ func OpenWithLogger(ctx context.Context, h host.Host, dir string, c protocol.Net
 	return b, nil
 }
 func (b *Book) Remember(a peer.AddrInfo) {
+	if a.ID == b.self {
+		return
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.localOnly {
+		a.Addrs = peers.LoopbackAddresses(a.Addrs)
+	}
 	if len(a.Addrs) == 0 {
 		return
 	}
@@ -171,6 +232,7 @@ func (b *Book) Remember(a peer.AddrInfo) {
 	v.Success = time.Now()
 	v.Failures = 0
 	v.Next = time.Time{}
+	v.mdns = peer.AddrInfo{}
 	b.items[a.ID] = v
 	b.trim()
 }
@@ -181,11 +243,11 @@ func (b *Book) trim() {
 			delete(b.items, id)
 			continue
 		}
-		if oldest == "" || v.Success.Before(b.items[oldest].Success) {
+		if !b.explicit[id] && (oldest == "" || v.Success.Before(b.items[oldest].Success)) {
 			oldest = id
 		}
 	}
-	if len(b.items) > b.limit {
+	if len(b.items) > b.limit && oldest != "" {
 		delete(b.items, oldest)
 	}
 }
@@ -196,6 +258,12 @@ func (b *Book) Save() error {
 	b.trim()
 	list := make([]item, 0, len(b.items))
 	for _, v := range b.items {
+		if b.localOnly {
+			v.Info.Addrs = peers.LoopbackAddresses(v.Info.Addrs)
+			if len(v.Info.Addrs) == 0 {
+				continue
+			}
+		}
 		if !v.Success.IsZero() {
 			list = append(list, v)
 		}
@@ -221,16 +289,20 @@ func (b *Book) Dial(ctx context.Context, h host.Host, target int) {
 		return
 	}
 	b.mu.Lock()
-	var list []peer.AddrInfo
+	var list, discovered []peer.AddrInfo
 	for _, v := range b.items {
 		if !v.Success.IsZero() {
 			list = append(list, v.Info)
+		}
+		if v.mdns.ID != "" {
+			discovered = append(discovered, v.mdns)
 		}
 	}
 	sort.Slice(list, func(i, j int) bool { return b.items[list[i].ID].Success.After(b.items[list[j].ID].Success) })
 	b.mu.Unlock()
 	list = append(list, b.seeds...)
-	if b.DHT.RoutingTable().Size() > 0 {
+	list = append(list, discovered...)
+	if b.DHT != nil && b.DHT.RoutingTable().Size() > 0 {
 		t, cancel := context.WithTimeout(ctx, 5*time.Second)
 		ids, _ := b.DHT.GetClosestPeers(t, fmt.Sprint(rng.Uint64()))
 		cancel()
@@ -238,7 +310,13 @@ func (b *Book) Dial(ctx context.Context, h host.Host, target int) {
 			list = append(list, h.Peerstore().PeerInfo(id))
 		}
 	}
-	for _, a := range list {
+	for _, a := range mergePeerInfos(list) {
+		if b.localOnly {
+			a.Addrs = peers.LoopbackAddresses(a.Addrs)
+			if len(a.Addrs) == 0 {
+				continue
+			}
+		}
 		if ctx.Err() != nil || out >= target {
 			return
 		}
@@ -251,7 +329,10 @@ func (b *Book) Dial(ctx context.Context, h host.Host, target int) {
 			b.mu.Unlock()
 			continue
 		}
-		v.Info = a
+		// A failed dial must not replace previously accepted address data.
+		if v.Success.IsZero() {
+			v.Info = a
+		}
 		v.Attempt = time.Now()
 		v.Failures++
 		delay := min(1800, 5<<min(v.Failures-1, 9))

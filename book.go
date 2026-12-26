@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	rng "math/rand/v2"
 	"os"
 	"path/filepath"
@@ -107,6 +108,7 @@ type item struct {
 	Failures               int
 }
 type Book struct {
+	logger *slog.Logger
 	mu     sync.Mutex
 	saveMu sync.Mutex
 	path   string
@@ -117,7 +119,14 @@ type Book struct {
 }
 
 func Open(ctx context.Context, h host.Host, dir string, c protocol.NetworkConfig, limit int) (*Book, error) {
-	b := &Book{path: filepath.Join(dir, "peers.json"), limit: limit, items: map[peer.ID]item{}}
+	return OpenWithLogger(ctx, h, dir, c, limit, nil)
+}
+
+func OpenWithLogger(ctx context.Context, h host.Host, dir string, c protocol.NetworkConfig, limit int, logger *slog.Logger) (*Book, error) {
+	if logger != nil {
+		logger = logger.With("component", "discovery")
+	}
+	b := &Book{logger: logger, path: filepath.Join(dir, "peers.json"), limit: limit, items: map[peer.ID]item{}}
 	data, e := os.ReadFile(b.path)
 	if e == nil {
 		var list []item
@@ -253,6 +262,8 @@ func (b *Book) Dial(ctx context.Context, h host.Host, target int) {
 		t, cancel := context.WithTimeout(ctx, 10*time.Second)
 		if h.Connect(t, a) == nil {
 			out++
+		} else if b.logger != nil && ctx.Err() == nil {
+			b.logger.Debug("Peer dial failed; retry scheduled", "peer_id", a.ID.String(), "attempt", v.Failures, "next_retry", v.Next.UTC())
 		}
 		cancel()
 	}

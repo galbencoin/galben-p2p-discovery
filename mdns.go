@@ -179,9 +179,11 @@ func (b *Book) rememberMDNS(info peer.AddrInfo) {
 		if len(b.items) >= b.limit {
 			return
 		}
-		v.Attempt = time.Now()
+		v = b.retries[info.ID]
+		delete(b.retries, info.ID)
 	}
 	v.mdns = info
+	v.mdnsSeen = time.Now()
 	b.items[info.ID] = v
 }
 
@@ -194,6 +196,7 @@ type mdnsDiscovery struct {
 	conn   mdnsConnection
 	cancel context.CancelFunc
 	once   sync.Once
+	wg     sync.WaitGroup
 	mu     sync.Mutex
 	err    error
 }
@@ -242,10 +245,40 @@ func (b *Book) StartMDNS(parent context.Context, h host.Host, c protocol.Network
 			}
 		}
 	})
-	if err := conn.Browse(ctx, service); err != nil {
+	if err := m.browse(ctx, func(session context.Context) error { return conn.Browse(session, service) }, 30*time.Second); err != nil {
 		return nil, errors.Join(errors.New("P2P mDNS could not start multicast discovery"), m.Close())
 	}
 	return m, nil
+}
+
+// Pion suppresses unchanged announcements for the lifetime of a browse session.
+// Renew the query, never the candidate itself, until another response arrives.
+func (m *mdnsDiscovery) browse(ctx context.Context, start func(context.Context) error, interval time.Duration) error {
+	session, stop := context.WithCancel(ctx)
+	if err := start(session); err != nil {
+		stop()
+		return err
+	}
+	m.wg.Go(func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		defer func() { stop() }()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				next, cancel := context.WithCancel(ctx)
+				if err := start(next); err != nil {
+					cancel()
+					continue
+				}
+				stop()
+				stop = cancel
+			}
+		}
+	})
+	return nil
 }
 
 func openMDNS(ifaces []net.Interface, prefixes []netip.Prefix, announcement mdns.ServiceInstance) (*mdns.Conn, error) {
@@ -303,6 +336,7 @@ func openMDNS(ifaces []net.Interface, prefixes []netip.Prefix, announcement mdns
 func (m *mdnsDiscovery) Close() error {
 	m.once.Do(func() {
 		m.cancel()
+		m.wg.Wait()
 		m.conn.OnServiceDiscovered(nil)
 		m.mu.Lock()
 		m.mu.Unlock()

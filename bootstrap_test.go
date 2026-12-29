@@ -117,22 +117,22 @@ func TestExplicitSeedRetryAndSelf(t *testing.T) {
 		t.Fatal(book.seeds, book.DHT)
 	}
 	book.Dial(ctx, h, 1)
-	first := book.items[id]
+	first := book.retries[id]
 	if first.Failures != 1 || first.Next.IsZero() || !first.Success.IsZero() {
 		t.Fatal(first)
 	}
 	book.Dial(ctx, h, 1)
-	if retry := book.items[id]; retry.Failures != 1 || !retry.Next.Equal(first.Next) {
+	if retry := book.retries[id]; retry.Failures != 1 || !retry.Next.Equal(first.Next) {
 		t.Fatal("retry occurred before deadline", retry)
 	}
-	if _, ok := book.items[h.ID()]; ok {
+	if _, ok := book.retries[h.ID()]; ok {
 		t.Fatal("self marked as candidate")
 	}
 	// A full peer book must not evict a configured seed's retry state.
 	for range 3 {
 		book.Remember(peer.AddrInfo{ID: bootstrapID(t), Addrs: []ma.Multiaddr{ma.StringCast("/ip4/127.0.0.1/tcp/28445")}})
 	}
-	if retry := book.items[id]; retry.Failures != 1 || !retry.Next.Equal(first.Next) || len(book.items) > book.limit {
+	if retry := book.retries[id]; retry.Failures != 1 || !retry.Next.Equal(first.Next) || len(book.items) > book.limit {
 		t.Fatal(book.items)
 	}
 	if err := book.Save(); err != nil {

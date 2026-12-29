@@ -31,6 +31,8 @@ func TestIdentity(t *testing.T) {
 
 func TestConcurrentSaves(t *testing.T) {
 	book := &Book{items: map[peer.ID]item{}, path: filepath.Join(t.TempDir(), "peers.json"), limit: 32}
+	info := testCandidate(t)
+	book.Remember(info)
 	var wg sync.WaitGroup
 	for range 16 {
 		wg.Go(func() {
@@ -41,7 +43,8 @@ func TestConcurrentSaves(t *testing.T) {
 	}
 	wg.Wait()
 	data, err := os.ReadFile(book.path)
-	if err != nil || !json.Valid(data) {
+	var saved []item
+	if err != nil || json.Unmarshal(data, &saved) != nil || len(saved) != 1 || saved[0].Info.ID != info.ID || len(saved[0].Info.Addrs) != 1 || !saved[0].Info.Addrs[0].Equal(info.Addrs[0]) || saved[0].Success.IsZero() {
 		t.Fatal("invalid saved book", err)
 	}
 }

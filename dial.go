@@ -1,0 +1,160 @@
+package discovery
+
+import (
+	"context"
+	"fmt"
+	rng "math/rand/v2"
+	"sort"
+	"time"
+
+	"galben.org/node/internal/p2p/peers"
+	"github.com/libp2p/go-libp2p/core/host"
+	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/core/peer"
+)
+
+func (b *Book) lookup(ctx context.Context, h host.Host) []peer.AddrInfo {
+	if b.DHT == nil || b.DHT.RoutingTable().Size() == 0 || time.Since(b.lastQuery) < time.Minute {
+		return nil
+	}
+	b.lastQuery = time.Now()
+	t, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ids, _ := b.DHT.GetClosestPeers(t, fmt.Sprint(rng.Uint64()))
+	var result []peer.AddrInfo
+	for _, id := range ids {
+		result = append(result, h.Peerstore().PeerInfo(id))
+	}
+	return result
+}
+
+// Keep source order within each round. Read expiring addresses again at reservation time.
+func (b *Book) candidates(routed []peer.AddrInfo) []peer.AddrInfo {
+	b.mu.Lock()
+	b.trim()
+	var remembered, discovered []peer.AddrInfo
+	for id, v := range b.items {
+		if !v.Success.IsZero() {
+			remembered = append(remembered, peer.AddrInfo{ID: id})
+		}
+		if v.mdns.ID != "" {
+			discovered = append(discovered, peer.AddrInfo{ID: id})
+		}
+	}
+	sort.Slice(remembered, func(i, j int) bool { return b.items[remembered[i].ID].Success.After(b.items[remembered[j].ID].Success) })
+	b.mu.Unlock()
+	var list []peer.AddrInfo
+	for i := range max(len(remembered), len(b.seeds), len(discovered), len(routed)) {
+		for _, group := range [][]peer.AddrInfo{remembered, b.seeds, discovered, routed} {
+			if i < len(group) {
+				list = append(list, group[i])
+			}
+		}
+	}
+	return mergePeerInfos(list)
+}
+
+func (b *Book) reserve(a peer.AddrInfo) (peer.AddrInfo, item, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := time.Now()
+	v, known := b.items[a.ID]
+	if !known {
+		v = b.retries[a.ID]
+		// Reserve separate capacity for configured seeds even during DHT churn.
+		if v.Attempt.IsZero() && !b.explicit[a.ID] && len(b.retries) >= max(256, b.limit) {
+			return a, v, false
+		}
+	}
+	if now.Before(v.Next) {
+		return a, v, false
+	}
+	if now.Sub(v.Success) < peerLifetime {
+		a = mergePeerInfos([]peer.AddrInfo{v.Info, a})[0]
+	}
+	if now.Sub(v.mdnsSeen) < time.Hour {
+		a = mergePeerInfos([]peer.AddrInfo{a, v.mdns})[0]
+	}
+	if b.localOnly {
+		a.Addrs = peers.LoopbackAddresses(a.Addrs)
+		if len(a.Addrs) == 0 {
+			return a, v, false
+		}
+	}
+	if len(a.Addrs) == 0 {
+		return a, v, false
+	}
+	v.Attempt = now
+	if v.Failures < int(^uint(0)>>1) {
+		v.Failures++
+	}
+	delay := min(1800, 5<<min(v.Failures-1, 9))
+	v.Next = now.Add(time.Duration(float64(delay) * (0.8 + 0.2*rng.Float64()) * float64(time.Second)))
+	if known {
+		b.items[a.ID] = v
+	} else {
+		if b.retries == nil {
+			b.retries = make(map[peer.ID]item)
+		}
+		b.retries[a.ID] = v
+	}
+	return a, v, true
+}
+
+func (b *Book) Dial(ctx context.Context, h host.Host, target int) {
+	if !b.dialMu.TryLock() {
+		return
+	}
+	defer b.dialMu.Unlock()
+	outbound := func() int {
+		n := 0
+		for _, c := range h.Network().Conns() {
+			if c.Stat().Direction == network.DirOutbound {
+				n++
+			}
+		}
+		return n
+	}
+	out := outbound()
+	if ctx.Err() != nil || out >= target {
+		return
+	}
+	list := b.candidates(b.lookup(ctx, h))
+	const parallel = 8
+	results := make(chan bool, parallel)
+	pending := 0
+	for len(list) > 0 || pending > 0 {
+		for len(list) > 0 && pending < parallel && out+pending < target && ctx.Err() == nil {
+			a := list[0]
+			list = list[1:]
+			if a.ID == h.ID() || h.Network().Connectedness(a.ID) == network.Connected {
+				continue
+			}
+			if outbound() >= target {
+				list = nil
+				break
+			}
+			a, v, ok := b.reserve(a)
+			if !ok {
+				continue
+			}
+			pending++
+			go func() {
+				t, cancel := context.WithTimeout(ctx, 10*time.Second)
+				err := h.Connect(t, a)
+				cancel()
+				if err != nil && b.logger != nil && ctx.Err() == nil {
+					b.logger.Debug("Peer dial failed; retry scheduled", "peer_id", a.ID.String(), "attempt", v.Failures, "next_retry", v.Next.UTC())
+				}
+				results <- err == nil
+			}()
+		}
+		if pending == 0 {
+			return
+		}
+		if <-results {
+			out++
+		}
+		pending--
+	}
+}

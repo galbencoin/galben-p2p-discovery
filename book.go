@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	rng "math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -22,7 +21,6 @@ import (
 	dht "github.com/libp2p/go-libp2p-kad-dht"
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/host"
-	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	lp "github.com/libp2p/go-libp2p/core/protocol"
 )
@@ -108,6 +106,7 @@ type item struct {
 	Success, Attempt, Next time.Time
 	Failures               int
 	mdns                   peer.AddrInfo
+	mdnsSeen               time.Time
 }
 type Book struct {
 	self      peer.ID
@@ -116,6 +115,9 @@ type Book struct {
 	logger    *slog.Logger
 	mu        sync.Mutex
 	saveMu    sync.Mutex
+	dialMu    sync.Mutex
+	lastQuery time.Time
+	retries   map[peer.ID]item
 	path      string
 	limit     int
 	items     map[peer.ID]item
@@ -156,28 +158,8 @@ func OpenWithBootstrap(ctx context.Context, h host.Host, dir string, c protocol.
 			b.seeds = append(b.seeds, info)
 		}
 	}
-	data, e := os.ReadFile(b.path)
-	if e == nil {
-		var list []item
-		if e = json.Unmarshal(data, &list); e != nil {
-			return nil, e
-		}
-		for _, v := range list {
-			if v.Info.ID == b.self {
-				continue
-			}
-			if b.localOnly {
-				v.Info.Addrs = peers.LoopbackAddresses(v.Info.Addrs)
-				if len(v.Info.Addrs) == 0 {
-					continue
-				}
-			}
-			if len(b.items) < limit && time.Since(v.Success) < 30*24*time.Hour {
-				b.items[v.Info.ID] = v
-			}
-		}
-	} else if !os.IsNotExist(e) {
-		return nil, e
+	if e = b.load(); e != nil {
+		return nil, fmt.Errorf("load peer book: %w", e)
 	}
 	// Local mode uses configured and remembered loopback peers, never the DHT.
 	if b.localOnly {
@@ -204,7 +186,8 @@ func OpenWithBootstrap(ctx context.Context, h host.Host, dir string, c protocol.
 	// Explicit seeds are dialed by the book, under its normal retry and
 	// outbound limits, rather than the DHT bootstrap worker.
 	prefix := lp.ID(fmt.Sprintf("/galben/%x/kad", c.ChainID))
-	b.DHT, e = dht.New(h, dht.ProtocolPrefix(prefix), dht.Mode(dht.ModeAuto), dht.DisableValues(), dht.DisableProviders(), dht.BootstrapPeers(dhtSeeds...))
+	// Galben hosts do not offer AutoNAT v1. Serve while reachability is unknown.
+	b.DHT, e = dht.New(h, dht.ProtocolPrefix(prefix), dht.Mode(dht.ModeAutoServer), dht.DisableValues(), dht.DisableProviders(), dht.BootstrapPeers(dhtSeeds...))
 	if e != nil {
 		return nil, e
 	}
@@ -214,6 +197,68 @@ func OpenWithBootstrap(ctx context.Context, h host.Host, dir string, c protocol.
 	}
 	return b, nil
 }
+
+const peerLifetime = 30 * 24 * time.Hour
+
+func (b *Book) load() error {
+	data, err := os.ReadFile(b.path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var entries []json.RawMessage
+	if json.Unmarshal(data, &entries) != nil || entries == nil {
+		if err := os.Rename(b.path, b.path+".corrupt"); err != nil {
+			return fmt.Errorf("preserve corrupt peer book: %w", err)
+		}
+		if b.logger != nil {
+			b.logger.Warn("Moved invalid peer book to peers.json.corrupt")
+		}
+		return nil
+	}
+	now := time.Now()
+	invalid := 0
+	list := make([]item, 0, len(entries))
+	for _, raw := range entries {
+		var v item
+		if json.Unmarshal(raw, &v) != nil || v.Info.ID == "" || len(v.Info.Addrs) == 0 || v.Success.IsZero() || v.Failures < 0 {
+			invalid++
+			continue
+		}
+		if v.Info.ID == b.self || now.Sub(v.Success) >= peerLifetime {
+			continue
+		}
+		if b.localOnly {
+			v.Info.Addrs = peers.LoopbackAddresses(v.Info.Addrs)
+			if len(v.Info.Addrs) == 0 {
+				continue
+			}
+		}
+		v.Info.Addrs = v.Info.Addrs[:min(8, len(v.Info.Addrs))]
+		list = append(list, v)
+	}
+	if invalid > 0 && b.logger != nil {
+		b.logger.Warn("Skipped invalid peer book entries", "count", invalid)
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].Success.Equal(list[j].Success) {
+			return list[i].Info.ID < list[j].Info.ID
+		}
+		return list[i].Success.After(list[j].Success)
+	})
+	for _, v := range list {
+		if len(b.items) >= b.limit {
+			break
+		}
+		if _, exists := b.items[v.Info.ID]; !exists {
+			b.items[v.Info.ID] = v
+		}
+	}
+	return nil
+}
+
 func (b *Book) Remember(a peer.AddrInfo) {
 	if a.ID == b.self {
 		return
@@ -233,16 +278,33 @@ func (b *Book) Remember(a peer.AddrInfo) {
 	v.Failures = 0
 	v.Next = time.Time{}
 	v.mdns = peer.AddrInfo{}
+	v.mdnsSeen = time.Time{}
+	delete(b.retries, a.ID)
 	b.items[a.ID] = v
 	b.trim()
 }
 func (b *Book) trim() {
+	now := time.Now()
+	for id, v := range b.retries {
+		if now.Sub(v.Attempt) >= time.Hour {
+			delete(b.retries, id)
+		}
+	}
 	var oldest peer.ID
 	for id, v := range b.items {
-		if !v.Success.IsZero() && time.Since(v.Success) > 30*24*time.Hour || v.Success.IsZero() && time.Since(v.Attempt) > time.Hour {
+		if v.mdns.ID != "" && now.Sub(v.mdnsSeen) >= time.Hour {
+			v.mdns = peer.AddrInfo{}
+			v.mdnsSeen = time.Time{}
+		}
+		if !v.Success.IsZero() && now.Sub(v.Success) >= peerLifetime {
+			v.Info = peer.AddrInfo{}
+			v.Success = time.Time{}
+		}
+		if v.Success.IsZero() && v.mdns.ID == "" {
 			delete(b.items, id)
 			continue
 		}
+		b.items[id] = v
 		if !b.explicit[id] && (oldest == "" || v.Success.Before(b.items[oldest].Success)) {
 			oldest = id
 		}
@@ -251,6 +313,7 @@ func (b *Book) trim() {
 		delete(b.items, oldest)
 	}
 }
+
 func (b *Book) Save() error {
 	b.saveMu.Lock()
 	defer b.saveMu.Unlock()
@@ -273,79 +336,20 @@ func (b *Book) Save() error {
 	if e != nil {
 		return e
 	}
-	if e = os.WriteFile(b.path+".tmp", raw, 0600); e != nil {
+	dir := filepath.Dir(b.path)
+	f, e := os.CreateTemp(dir, ".peers-*")
+	if e != nil {
 		return e
 	}
-	return os.Rename(b.path+".tmp", b.path)
-}
-func (b *Book) Dial(ctx context.Context, h host.Host, target int) {
-	out := 0
-	for _, c := range h.Network().Conns() {
-		if c.Stat().Direction == network.DirOutbound {
-			out++
-		}
+	defer os.Remove(f.Name())
+	if _, e = f.Write(raw); e == nil {
+		e = f.Sync()
 	}
-	if out >= target {
-		return
+	if e = errors.Join(e, f.Close()); e != nil {
+		return e
 	}
-	b.mu.Lock()
-	var list, discovered []peer.AddrInfo
-	for _, v := range b.items {
-		if !v.Success.IsZero() {
-			list = append(list, v.Info)
-		}
-		if v.mdns.ID != "" {
-			discovered = append(discovered, v.mdns)
-		}
+	if e = os.Rename(f.Name(), b.path); e != nil {
+		return e
 	}
-	sort.Slice(list, func(i, j int) bool { return b.items[list[i].ID].Success.After(b.items[list[j].ID].Success) })
-	b.mu.Unlock()
-	list = append(list, b.seeds...)
-	list = append(list, discovered...)
-	if b.DHT != nil && b.DHT.RoutingTable().Size() > 0 {
-		t, cancel := context.WithTimeout(ctx, 5*time.Second)
-		ids, _ := b.DHT.GetClosestPeers(t, fmt.Sprint(rng.Uint64()))
-		cancel()
-		for _, id := range ids {
-			list = append(list, h.Peerstore().PeerInfo(id))
-		}
-	}
-	for _, a := range mergePeerInfos(list) {
-		if b.localOnly {
-			a.Addrs = peers.LoopbackAddresses(a.Addrs)
-			if len(a.Addrs) == 0 {
-				continue
-			}
-		}
-		if ctx.Err() != nil || out >= target {
-			return
-		}
-		if a.ID == h.ID() || h.Network().Connectedness(a.ID) == network.Connected {
-			continue
-		}
-		b.mu.Lock()
-		v := b.items[a.ID]
-		if time.Now().Before(v.Next) {
-			b.mu.Unlock()
-			continue
-		}
-		// A failed dial must not replace previously accepted address data.
-		if v.Success.IsZero() {
-			v.Info = a
-		}
-		v.Attempt = time.Now()
-		v.Failures++
-		delay := min(1800, 5<<min(v.Failures-1, 9))
-		v.Next = v.Attempt.Add(time.Duration(float64(delay) * (0.8 + 0.2*rng.Float64()) * float64(time.Second)))
-		b.items[a.ID] = v
-		b.trim()
-		b.mu.Unlock()
-		t, cancel := context.WithTimeout(ctx, 10*time.Second)
-		if h.Connect(t, a) == nil {
-			out++
-		} else if b.logger != nil && ctx.Err() == nil {
-			b.logger.Debug("Peer dial failed; retry scheduled", "peer_id", a.ID.String(), "attempt", v.Failures, "next_retry", v.Next.UTC())
-		}
-		cancel()
-	}
+	return syncIdentityDir(dir)
 }

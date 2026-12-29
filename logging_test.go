@@ -11,6 +11,7 @@ import (
 	"galben.org/node/internal/protocol"
 	"github.com/libp2p/go-libp2p"
 	"github.com/libp2p/go-libp2p/core/peer"
+	ma "github.com/multiformats/go-multiaddr"
 )
 
 func TestDialRetryLogging(t *testing.T) {
@@ -36,11 +37,11 @@ func TestDialRetryLogging(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer book.DHT.Close()
-	book.seeds = []peer.AddrInfo{{ID: id}}
+	book.seeds = []peer.AddrInfo{{ID: id, Addrs: []ma.Multiaddr{ma.StringCast("/ip4/127.0.0.1/tcp/1")}}}
 	book.Dial(ctx, h, 1)
-	if book.items[id].Failures != 1 || !strings.Contains(logs.String(), "retry scheduled") ||
+	if book.retries[id].Failures != 1 || !strings.Contains(logs.String(), "retry scheduled") ||
 		!strings.Contains(logs.String(), id.String()) || !strings.Contains(logs.String(), "next_retry") {
-		t.Fatal(book.items[id], logs.String())
+		t.Fatal(book.retries[id], logs.String())
 	}
 	before := logs.String()
 	book.Dial(ctx, h, 1)

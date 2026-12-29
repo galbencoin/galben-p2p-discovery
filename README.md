@@ -22,6 +22,8 @@ Both files are stored in the network data directory.
 
 Protect `peer.key` as a private key. It identifies the node on the network and does not sign blocks or transactions.
 
+When loading `peers.json`, the book skips invalid entries and keeps the most recent successful peers up to the configured limit. If the file cannot be decoded as an array, the node moves it to `peers.json.corrupt` and starts with an empty book. Read errors and failures to preserve the damaged file stop startup. The next recovery may replace the previous backup.
+
 ## Peer sources
 
 | Source | Availability |
@@ -36,11 +38,15 @@ Protect `peer.key` as a private key. It identifies the node on the network and d
 
 mDNS requires a non-loopback multicast interface and a LAN listen address. It is not compatible with local-only mode. Announcements include a network fingerprint, the peer ID and up to eight local addresses. A discovered peer is only a candidate until it completes the status exchange.
 
+The DHT uses `ModeAutoServer` and serves queries while reachability is unknown. A node still needs an initial connection to join the network. Once its routing table has entries, `Book.Dial` performs at most one lookup per minute.
+
+The mDNS browser renews its query session every 30 seconds so that unchanged announcements can be discovered again. Candidate addresses expire one hour after the last validated announcement. Connection attempts never extend that deadline.
+
 ## Dialing
 
-`Book.Dial` tries remembered peers first, then bootstrap peers, mDNS candidates and DHT results, until it reaches the requested number of outbound connections. Failed peers are retried after 5 seconds. The delay doubles up to 30 minutes, with a random reduction of up to 20%.
+`Book.Dial` interleaves remembered peers (most recent first), bootstrap peers, mDNS candidates and DHT results. Each round tries each peer at most once, with up to eight concurrent attempts and a ten-second timeout per attempt. Pending attempts count against the outbound target. Failed peers are retried after 5 seconds. The delay doubles up to 30 minutes, with a random reduction of up to 20%. Pending retries for previously accepted peers survive restarts.
 
-`Book.Remember` records a peer after a successful status exchange, with at most eight addresses. `Book.Save` replaces `peers.json` through a temporary file.
+`Book.Remember` records a peer after a successful status exchange, with at most eight addresses. The service places an active outbound endpoint first when available. `Book.Save` syncs a private temporary file before replacing `peers.json`, then syncs the directory where supported.
 
 ## Requirements
 

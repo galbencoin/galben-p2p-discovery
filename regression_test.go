@@ -173,6 +173,87 @@ func TestBrowseRenewal(t *testing.T) {
 	}
 }
 
+// Inbound peers announce any address they like. They must not displace the
+// peers that this node dialed, neither from the book nor from a dial round.
+func TestInboundPeersKeepDialedOnes(t *testing.T) {
+	open := func() host.Host {
+		h, err := libp2p.New(libp2p.ListenAddrStrings("/ip4/127.0.0.1/tcp/0"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { h.Close() })
+		return h
+	}
+	info := func(h host.Host) peer.AddrInfo { return peer.AddrInfo{ID: h.ID(), Addrs: h.Addrs()} }
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	local, dialed, inbound := open(), open(), open()
+	b := testBook(t, 4)
+	b.network = local.Network()
+	if err := local.Connect(ctx, info(dialed)); err != nil {
+		t.Fatal(err)
+	}
+	b.Remember(info(dialed))
+	if err := inbound.Connect(ctx, info(local)); err != nil {
+		t.Fatal(err)
+	}
+	for len(local.Network().ConnsToPeer(inbound.ID())) == 0 {
+		if ctx.Err() != nil {
+			t.Fatal("inbound connection missing")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	b.Remember(info(inbound))
+	if !b.items[dialed.ID()].Dialed || b.items[inbound.ID()].Dialed {
+		t.Fatal("wrong connection direction", b.items)
+	}
+	// The proof survives the connection and later inbound sessions.
+	if err := local.Network().ClosePeer(dialed.ID()); err != nil {
+		t.Fatal(err)
+	}
+	b.Remember(info(dialed))
+	for range 3 * b.limit {
+		b.Remember(testCandidate(t))
+	}
+	if !b.items[dialed.ID()].Dialed || len(b.items) != b.limit {
+		t.Fatal("dialed peer displaced", b.items)
+	}
+	if list := b.candidates(nil); list[0].ID != dialed.ID() || len(list) != b.limit {
+		t.Fatal("dialed peer delayed", list)
+	}
+	if err := b.Save(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := &Book{items: map[peer.ID]item{}, path: b.path, limit: 1}
+	if err := reopened.load(); err != nil {
+		t.Fatal(err)
+	}
+	if len(reopened.items) != 1 || !reopened.items[dialed.ID()].Dialed {
+		t.Fatal("dialed peer lost on restart", reopened.items)
+	}
+	// Among dialed peers, the oldest still leaves first.
+	b.limit = 1
+	recent := open()
+	if err := local.Connect(ctx, info(recent)); err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		b.Remember(info(recent))
+	}
+	if len(b.items) != 1 || !b.items[recent.ID()].Dialed {
+		t.Fatal("oldest dialed peer kept", b.items)
+	}
+	// An expired address proves nothing, even if the peer is announced again.
+	b.rememberMDNS(info(recent))
+	v := b.items[recent.ID()]
+	v.Success = time.Now().Add(-peerLifetime)
+	b.items[recent.ID()] = v
+	b.trim()
+	if v = b.items[recent.ID()]; v.Dialed || v.mdns.ID == "" {
+		t.Fatal("expired proof kept", v)
+	}
+}
+
 type dialHost struct {
 	host.Host
 	connect func(context.Context, peer.AddrInfo) error

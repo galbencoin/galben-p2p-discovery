@@ -29,34 +29,39 @@ func (b *Book) lookup(ctx context.Context, h host.Host) []peer.AddrInfo {
 }
 
 // Interleave sources and put the least failed peers of each source first, so
-// that repeated failures cannot fill every round. Read expiring addresses again
-// at reservation time.
+// that repeated failures cannot fill every round. Peers that only connected to
+// this node are a separate source, so they cannot crowd out the dialed ones.
+// Read expiring addresses again at reservation time.
 func (b *Book) candidates(routed []peer.AddrInfo) []peer.AddrInfo {
 	b.mu.Lock()
 	b.trim()
-	var remembered, discovered []peer.AddrInfo
+	var remembered, inbound, discovered []peer.AddrInfo
 	for id, v := range b.items {
-		if !v.Success.IsZero() {
+		if v.Dialed {
 			remembered = append(remembered, peer.AddrInfo{ID: id})
+		} else if !v.Success.IsZero() {
+			inbound = append(inbound, peer.AddrInfo{ID: id})
 		}
 		if v.mdns.ID != "" {
 			discovered = append(discovered, peer.AddrInfo{ID: id})
 		}
 	}
-	sort.Slice(remembered, func(i, j int) bool { return b.items[remembered[i].ID].Success.After(b.items[remembered[j].ID].Success) })
+	for _, group := range [][]peer.AddrInfo{remembered, inbound} {
+		sort.Slice(group, func(i, j int) bool { return b.items[group[i].ID].Success.After(b.items[group[j].ID].Success) })
+	}
 	failures := func(id peer.ID) int {
 		if v, known := b.items[id]; known {
 			return v.Failures
 		}
 		return b.retries[id].Failures
 	}
-	groups := [][]peer.AddrInfo{remembered, append([]peer.AddrInfo(nil), b.seeds...), discovered, routed}
+	groups := [][]peer.AddrInfo{remembered, append([]peer.AddrInfo(nil), b.seeds...), discovered, routed, inbound}
 	for _, group := range groups {
 		sort.SliceStable(group, func(i, j int) bool { return failures(group[i].ID) < failures(group[j].ID) })
 	}
 	b.mu.Unlock()
 	var list []peer.AddrInfo
-	for i := range max(len(remembered), len(b.seeds), len(discovered), len(routed)) {
+	for i := range max(len(remembered), len(b.seeds), len(discovered), len(routed), len(inbound)) {
 		for _, group := range groups {
 			if i < len(group) {
 				list = append(list, group[i])

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"sync"
 	"syscall"
@@ -21,6 +22,7 @@ import (
 	dht "github.com/libp2p/go-libp2p-kad-dht"
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/host"
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	lp "github.com/libp2p/go-libp2p/core/protocol"
 )
@@ -105,11 +107,23 @@ type item struct {
 	Info                   peer.AddrInfo
 	Success, Attempt, Next time.Time
 	Failures               int
+	Dialed                 bool `json:",omitempty"`
 	mdns                   peer.AddrInfo
 	mdnsSeen               time.Time
 }
+
+// older reports whether v leaves a full book before other. Peers that this
+// node never dialed go first, whatever their age.
+func (v item) older(other item) bool {
+	if v.Dialed != other.Dialed {
+		return other.Dialed
+	}
+	return v.Success.Before(other.Success)
+}
+
 type Book struct {
 	self      peer.ID
+	network   network.Network
 	explicit  map[peer.ID]bool
 	localOnly bool
 	logger    *slog.Logger
@@ -151,7 +165,7 @@ func OpenWithBootstrap(ctx context.Context, h host.Host, dir string, c protocol.
 	if logger != nil {
 		logger = logger.With("component", "discovery")
 	}
-	b := &Book{self: h.ID(), explicit: make(map[peer.ID]bool), localOnly: localOnly, logger: logger, path: filepath.Join(dir, "peers.json"), limit: limit, items: map[peer.ID]item{}}
+	b := &Book{self: h.ID(), network: h.Network(), explicit: make(map[peer.ID]bool), localOnly: localOnly, logger: logger, path: filepath.Join(dir, "peers.json"), limit: limit, items: map[peer.ID]item{}}
 	for _, info := range configured {
 		if info.ID != b.self {
 			b.explicit[info.ID] = true
@@ -250,10 +264,10 @@ func (b *Book) load() error {
 		b.logger.Warn("Skipped invalid peer book entries", "count", invalid)
 	}
 	sort.Slice(list, func(i, j int) bool {
-		if list[i].Success.Equal(list[j].Success) {
+		if list[i].older(list[j]) == list[j].older(list[i]) {
 			return list[i].Info.ID < list[j].Info.ID
 		}
-		return list[i].Success.After(list[j].Success)
+		return list[j].older(list[i])
 	})
 	for _, v := range list {
 		if len(b.items) >= b.limit {
@@ -266,10 +280,19 @@ func (b *Book) load() error {
 	return nil
 }
 
+// dialed reports whether this node opened a live connection to the peer.
+// Inbound peers choose the addresses they announce, which may be unreachable.
+func (b *Book) dialed(id peer.ID) bool {
+	return b.network != nil && slices.ContainsFunc(b.network.ConnsToPeer(id), func(c network.Conn) bool {
+		return c.Stat().Direction == network.DirOutbound && !c.IsClosed()
+	})
+}
+
 func (b *Book) Remember(a peer.AddrInfo) {
 	if a.ID == b.self {
 		return
 	}
+	dialed := b.dialed(a.ID)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.localOnly {
@@ -284,6 +307,7 @@ func (b *Book) Remember(a peer.AddrInfo) {
 	v.Success = time.Now()
 	v.Failures = 0
 	v.Next = time.Time{}
+	v.Dialed = v.Dialed || dialed
 	v.mdns = peer.AddrInfo{}
 	v.mdnsSeen = time.Time{}
 	delete(b.retries, a.ID)
@@ -306,13 +330,14 @@ func (b *Book) trim() {
 		if !v.Success.IsZero() && now.Sub(v.Success) >= peerLifetime {
 			v.Info = peer.AddrInfo{}
 			v.Success = time.Time{}
+			v.Dialed = false
 		}
 		if v.Success.IsZero() && v.mdns.ID == "" {
 			delete(b.items, id)
 			continue
 		}
 		b.items[id] = v
-		if !b.explicit[id] && (oldest == "" || v.Success.Before(b.items[oldest].Success)) {
+		if !b.explicit[id] && (oldest == "" || v.older(b.items[oldest])) {
 			oldest = id
 		}
 	}

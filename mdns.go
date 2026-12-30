@@ -23,6 +23,7 @@ import (
 	"golang.org/x/net/ipv6"
 )
 
+// mdnsAddressLimit is the maximum number of addresses in an announcement.
 const mdnsAddressLimit = 8
 
 // ValidateMDNS does not open sockets. The DNS-SD backend does not guarantee
@@ -51,6 +52,8 @@ func mdnsNetwork(c protocol.NetworkConfig) (string, string) {
 	return "_galben-" + key[:8] + "._udp", key
 }
 
+// mdnsInterfaces returns the active multicast interfaces and their networks.
+// It skips loopback.
 func mdnsInterfaces() ([]net.Interface, []netip.Prefix, error) {
 	ifaces, err := net.Interfaces()
 	if err != nil {
@@ -80,6 +83,7 @@ func mdnsInterfaces() ([]net.Interface, []netip.Prefix, error) {
 	return selected, prefixes, nil
 }
 
+// mdnsIP reports whether an address can be used in a local announcement.
 func mdnsIP(ip netip.Addr) bool {
 	return ip.IsGlobalUnicast() && !ip.Is4In6() && ip.Zone() == ""
 }
@@ -104,6 +108,8 @@ func mdnsAddresses(addrs []ma.Multiaddr, prefixes []netip.Prefix, advertise bool
 			continue
 		}
 		for _, prefix := range prefixes {
+			// Announce only our own addresses. Accept those in a local
+			// subnet.
 			if advertise && ip != prefix.Addr() || !advertise && !prefix.Contains(ip) {
 				continue
 			}
@@ -121,6 +127,7 @@ func mdnsAddresses(addrs []ma.Multiaddr, prefixes []netip.Prefix, advertise bool
 	return out
 }
 
+// mdnsAnnouncement builds the service record of this node.
 func mdnsAnnouncement(id peer.ID, addrs []ma.Multiaddr, service, key string, port int) mdns.ServiceInstance {
 	hash := sha256.Sum256([]byte(id))
 	instance := fmt.Sprintf("%x", hash[:16])
@@ -132,6 +139,8 @@ func mdnsAnnouncement(id peer.ID, addrs []ma.Multiaddr, service, key string, por
 		Host: "galben-" + instance + ".local.", Port: uint16(port), Text: text}
 }
 
+// mdnsPeer extracts a peer from an untrusted announcement. It returns false
+// if the announcement belongs to another network or has no usable address.
 func mdnsPeer(s mdns.ServiceInstance, service, key string, self peer.ID, prefixes []netip.Prefix) (peer.AddrInfo, bool) {
 	if !strings.EqualFold(s.Service, service) || !strings.EqualFold(s.Domain, "local") || s.Port == 0 ||
 		len(s.Text) > mdnsAddressLimit+2 {
@@ -145,6 +154,7 @@ func mdnsPeer(s mdns.ServiceInstance, service, key string, self peer.ID, prefixe
 		}
 		values[name] = string(entry.Value)
 	}
+	// The fingerprint must match completely.
 	if values["network"] != key {
 		return peer.AddrInfo{}, false
 	}
@@ -187,11 +197,14 @@ func (b *Book) rememberMDNS(info peer.AddrInfo) {
 	b.items[info.ID] = v
 }
 
+// mdnsConnection is the part of the mDNS server that discovery needs. Tests
+// replace it.
 type mdnsConnection interface {
 	io.Closer
 	OnServiceDiscovered(func(mdns.ServiceEvent))
 }
 
+// mdnsDiscovery is a running mDNS service. Close stops it.
 type mdnsDiscovery struct {
 	conn   mdnsConnection
 	cancel context.CancelFunc
@@ -236,6 +249,7 @@ func (b *Book) StartMDNS(parent context.Context, h host.Host, c protocol.Network
 	}
 	ctx, cancel := context.WithCancel(parent)
 	m := &mdnsDiscovery{conn: conn, cancel: cancel}
+	// Closing takes the same lock, so no callback runs afterwards.
 	conn.OnServiceDiscovered(func(event mdns.ServiceEvent) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
@@ -281,6 +295,8 @@ func (m *mdnsDiscovery) browse(ctx context.Context, start func(context.Context) 
 	return nil
 }
 
+// openMDNS opens the multicast sockets of each address family in use and
+// starts the server. On error, it closes everything it has opened.
 func openMDNS(ifaces []net.Interface, prefixes []netip.Prefix, announcement mdns.ServiceInstance) (*mdns.Conn, error) {
 	var has4, has6 bool
 	for _, prefix := range prefixes {
@@ -333,6 +349,7 @@ func openMDNS(ifaces []net.Interface, prefixes []netip.Prefix, announcement mdns
 	return conn, nil
 }
 
+// Close stops the discovery and releases its sockets. It can be called again.
 func (m *mdnsDiscovery) Close() error {
 	m.once.Do(func() {
 		m.cancel()

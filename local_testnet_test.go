@@ -1,5 +1,7 @@
 //go:build testnet
 
+// The address book in local-only mode.
+
 package discovery
 
 import (

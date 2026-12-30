@@ -1,3 +1,5 @@
+// Creation of the identity and storage of known peers.
+
 package discovery
 
 import (

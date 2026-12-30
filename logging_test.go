@@ -1,3 +1,5 @@
+// Log messages of failed dials.
+
 package discovery
 
 import (

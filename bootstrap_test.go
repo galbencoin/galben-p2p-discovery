@@ -1,3 +1,5 @@
+// Validation, merging and retries of explicit seeds.
+
 package discovery
 
 import (

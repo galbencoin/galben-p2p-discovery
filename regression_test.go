@@ -1,3 +1,5 @@
+// Damaged books, retry delays and dial scheduling.
+
 package discovery
 
 import (

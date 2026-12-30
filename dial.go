@@ -13,6 +13,8 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 )
 
+// lookup asks the DHT for peers close to a random key, at most once per
+// minute.
 func (b *Book) lookup(ctx context.Context, h host.Host) []peer.AddrInfo {
 	if b.DHT == nil || b.DHT.RoutingTable().Size() == 0 || time.Since(b.lastQuery) < time.Minute {
 		return nil
@@ -49,6 +51,7 @@ func (b *Book) candidates(routed []peer.AddrInfo) []peer.AddrInfo {
 	for _, group := range [][]peer.AddrInfo{remembered, inbound} {
 		sort.Slice(group, func(i, j int) bool { return b.items[group[i].ID].Success.After(b.items[group[j].ID].Success) })
 	}
+	// Retry data is stored in one of two maps, depending on the peer.
 	failures := func(id peer.ID) int {
 		if v, known := b.items[id]; known {
 			return v.Failures
@@ -71,6 +74,8 @@ func (b *Book) candidates(routed []peer.AddrInfo) []peer.AddrInfo {
 	return mergePeerInfos(list)
 }
 
+// reserve decides whether a peer can be dialed now, joins its known addresses
+// and schedules the next retry before the attempt.
 func (b *Book) reserve(a peer.AddrInfo) (peer.AddrInfo, item, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -86,6 +91,7 @@ func (b *Book) reserve(a peer.AddrInfo) (peer.AddrInfo, item, bool) {
 	if now.Before(v.Next) {
 		return a, v, false
 	}
+	// Use only the addresses that have not expired.
 	if now.Sub(v.Success) < peerLifetime {
 		a = mergePeerInfos([]peer.AddrInfo{v.Info, a})[0]
 	}
@@ -105,6 +111,8 @@ func (b *Book) reserve(a peer.AddrInfo) (peer.AddrInfo, item, bool) {
 	if v.Failures < int(^uint(0)>>1) {
 		v.Failures++
 	}
+	// The delay starts at 5 seconds and doubles up to 30 minutes. The random
+	// part prevents nodes from retrying at the same time.
 	delay := min(1800, 5<<min(v.Failures-1, 9))
 	v.Next = now.Add(time.Duration(float64(delay) * (0.8 + 0.2*rng.Float64()) * float64(time.Second)))
 	if known {
@@ -118,6 +126,8 @@ func (b *Book) reserve(a peer.AddrInfo) (peer.AddrInfo, item, bool) {
 	return a, v, true
 }
 
+// Dial opens outbound connections until there are target of them. If another
+// round is active, it returns immediately.
 func (b *Book) Dial(ctx context.Context, h host.Host, target int) {
 	if !b.dialMu.TryLock() {
 		return

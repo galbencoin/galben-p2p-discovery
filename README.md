@@ -50,11 +50,81 @@ Pending retries for previously accepted peers survive restarts, for at most 30 m
 
 `Book.Remember` records a peer after a successful status exchange, with at most eight addresses. The service places an active outbound endpoint first when available. The book also records whether this node has dialed the peer, because inbound peers choose the addresses they announce. When the book is full, peers that were never dialed are removed first, and then the oldest ones. `Book.Save` syncs a private temporary file before replacing `peers.json`, then syncs the directory where supported.
 
+## Flow
+
+```text
+startup:  Identity -> OpenWithBootstrap -> load peers.json -> join the DHT
+search:   Dial -> candidates from every source -> reserve -> connect
+success:  status exchange in the service -> Remember -> Save
+failure:  next retry after 5 s, 10 s, 20 s... up to 30 min
+```
+
+Discovery only finds candidates. A peer counts as accepted when `galben-p2p-service` completes the status exchange with it.
+
+## Ports and adapters
+
+| Port | Direction | Adapter |
+| --- | --- | --- |
+| `host.Host` from libp2p | Input | Created by `galben-p2p-transport`. `Dial` connects through it, so the guard applies its limits. |
+| Kademlia DHT | Outbound | `go-libp2p-kad-dht` with the protocol prefix `/galben/<chain>/kad` |
+| `mdnsConnection` | Internal | `pion/mdns` server. Tests use a simulated one. |
+| File system | Outbound | `peer.key` and `peers.json` in the network data directory |
+
+`galben-p2p-service` is the only consumer.
+
+### Network ports
+
+| Port | Protocol | Use |
+| --- | --- | --- |
+| Port of the host (28444 by default) | TCP and UDP | Outbound dialing and DHT. This module does not open it. |
+| 5353 | UDP multicast (`224.0.0.251` and `ff02::fb`) | mDNS, only in testnet and only when enabled |
+
+## Example
+
+```go
+package discovery_test
+
+import (
+	"context"
+	"errors"
+
+	"galben.org/node/internal/p2p/discovery"
+	"galben.org/node/internal/protocol"
+	"github.com/libp2p/go-libp2p/core/host"
+)
+
+// connect loads the known peers and opens up to eight outbound connections.
+func connect(ctx context.Context, h host.Host, dir string, net protocol.NetworkConfig) (err error) {
+	book, err := discovery.Open(ctx, h, dir, net, 5000)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, book.Save(), book.DHT.Close()) }()
+	book.Dial(ctx, h, 8)
+	return nil
+}
+```
+
+The host must use the key returned by `discovery.Identity(dir)` to keep the same peer ID after a restart. An explicit bootstrap address has this form:
+
+```text
+/ip4/192.0.2.10/udp/28444/quic-v1/p2p/<peer ID>
+```
+
 ## Requirements
 
 - Go 1.27.4 or later, as specified in `go.mod`.
 - The Galben module versions pinned in `go.mod`, from the module cache or a configured proxy. To work on several modules together, add their sibling checkouts to a local Go workspace.
 - The libp2p, multiaddr, mDNS and `golang.org/x/net` modules pinned in `go.mod`.
+
+## Build
+
+This is a library, so `go build` only checks that it compiles. Build it once for each profile:
+
+```sh
+go build ./...
+go build -tags=testnet ./...
+```
 
 ## Testing
 

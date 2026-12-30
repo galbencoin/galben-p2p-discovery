@@ -30,10 +30,12 @@ import (
 // Populate these lists with deployed multiaddresses including /p2p/<PeerId>.
 var bootstrap = map[protocol.NetworkMode][]string{protocol.TestNetwork: {}, protocol.ProductionNetwork: {}}
 
+// Identity loads the private key of the node, or creates it on first use.
 func Identity(dir string) (crypto.PrivKey, error) {
 	return identity(dir, os.Link)
 }
 
+// identity is Identity with a replaceable link function for tests.
 func identity(dir string, link func(string, string) error) (crypto.PrivKey, error) {
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return nil, e
@@ -54,6 +56,8 @@ func identity(dir string, link func(string, string) error) (crypto.PrivKey, erro
 	if e != nil {
 		return nil, e
 	}
+	// Write to a temporary file first, so that a partial key is never
+	// published.
 	f, e := os.CreateTemp(dir, ".peer.key-*")
 	if e != nil {
 		return nil, e
@@ -78,6 +82,7 @@ func identity(dir string, link func(string, string) error) (crypto.PrivKey, erro
 	if err := errors.Join(cleanup, syncIdentityDir(dir)); err != nil {
 		return nil, err
 	}
+	// Another process created the key first, so use that one.
 	if e != nil {
 		b, e = os.ReadFile(path)
 		if e != nil {
@@ -88,6 +93,8 @@ func identity(dir string, link func(string, string) error) (crypto.PrivKey, erro
 	return k, nil
 }
 
+// syncIdentityDir makes the new directory entry durable. Some file systems do
+// not support it, which is not an error.
 func syncIdentityDir(dir string) error {
 	if runtime.GOOS == "windows" {
 		return nil
@@ -103,6 +110,9 @@ func syncIdentityDir(dir string) error {
 	return errors.Join(e, d.Close())
 }
 
+// item is what the book knows about a peer. Exported fields are saved in
+// peers.json. Addresses learned through mDNS are kept apart because nothing
+// has confirmed them yet.
 type item struct {
 	Info                   peer.AddrInfo
 	Success, Attempt, Next time.Time
@@ -121,6 +131,9 @@ func (v item) older(other item) bool {
 	return v.Success.Before(other.Success)
 }
 
+// Book collects the peers known by every source. Items holds the peers with
+// confirmed or local addresses, and retries holds the attempts to any other
+// peer.
 type Book struct {
 	self      peer.ID
 	network   network.Network
@@ -139,18 +152,23 @@ type Book struct {
 	DHT       *dht.IpfsDHT
 }
 
+// Open opens the book without a logger.
 func Open(ctx context.Context, h host.Host, dir string, c protocol.NetworkConfig, limit int) (*Book, error) {
 	return OpenWithLogger(ctx, h, dir, c, limit, nil)
 }
 
+// OpenWithLogger opens the book in normal mode.
 func OpenWithLogger(ctx context.Context, h host.Host, dir string, c protocol.NetworkConfig, limit int, logger *slog.Logger) (*Book, error) {
 	return OpenWithPolicy(ctx, h, dir, c, limit, false, logger)
 }
 
+// OpenWithPolicy opens the book and allows local-only mode.
 func OpenWithPolicy(ctx context.Context, h host.Host, dir string, c protocol.NetworkConfig, limit int, localOnly bool, logger *slog.Logger) (*Book, error) {
 	return OpenWithBootstrap(ctx, h, dir, c, limit, localOnly, logger, nil)
 }
 
+// OpenWithBootstrap loads the saved peers, adds the bootstrap ones and joins
+// the DHT of the network.
 func OpenWithBootstrap(ctx context.Context, h host.Host, dir string, c protocol.NetworkConfig, limit int, localOnly bool, logger *slog.Logger, addresses []string) (*Book, error) {
 	if localOnly && (c.Mode != protocol.TestNetwork || protocol.CompiledNetworkMode != protocol.TestNetwork) {
 		return nil, errors.New("local-only P2P is available only in testnet")
@@ -199,6 +217,7 @@ func OpenWithBootstrap(ctx context.Context, h host.Host, dir string, c protocol.
 	}
 	// Explicit seeds are dialed by the book, under its normal retry and
 	// outbound limits, rather than the DHT bootstrap worker.
+	// The chain ID in the protocol prefix separates the DHT of each network.
 	prefix := lp.ID(fmt.Sprintf("/galben/%x/kad", c.ChainID))
 	// Galben hosts do not offer AutoNAT v1. Serve while reachability is unknown.
 	b.DHT, e = dht.New(h, dht.ProtocolPrefix(prefix), dht.Mode(dht.ModeAutoServer), dht.DisableValues(), dht.DisableProviders(), dht.BootstrapPeers(dhtSeeds...))
@@ -212,8 +231,11 @@ func OpenWithBootstrap(ctx context.Context, h host.Host, dir string, c protocol.
 	return b, nil
 }
 
+// peerLifetime is how long an address stays valid after the last contact.
 const peerLifetime = 30 * 24 * time.Hour
 
+// load reads peers.json and discards entries that are invalid or have
+// expired.
 func (b *Book) load() error {
 	data, err := os.ReadFile(b.path)
 	if os.IsNotExist(err) {
@@ -263,6 +285,7 @@ func (b *Book) load() error {
 	if invalid > 0 && b.logger != nil {
 		b.logger.Warn("Skipped invalid peer book entries", "count", invalid)
 	}
+	// Keep the best entries if the limit is now lower.
 	sort.Slice(list, func(i, j int) bool {
 		if list[i].older(list[j]) == list[j].older(list[i]) {
 			return list[i].Info.ID < list[j].Info.ID
@@ -288,6 +311,7 @@ func (b *Book) dialed(id peer.ID) bool {
 	})
 }
 
+// Remember stores a peer that has completed the status exchange.
 func (b *Book) Remember(a peer.AddrInfo) {
 	if a.ID == b.self {
 		return
@@ -314,6 +338,9 @@ func (b *Book) Remember(a peer.AddrInfo) {
 	b.items[a.ID] = v
 	b.trim()
 }
+
+// trim removes expired data and, if the book is full, one peer. The caller
+// holds mu.
 func (b *Book) trim() {
 	now := time.Now()
 	for id, v := range b.retries {
@@ -346,6 +373,8 @@ func (b *Book) trim() {
 	}
 }
 
+// Save replaces peers.json atomically. It does not hold the book lock while
+// writing.
 func (b *Book) Save() error {
 	b.saveMu.Lock()
 	defer b.saveMu.Unlock()

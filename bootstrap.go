@@ -1,3 +1,5 @@
+// Package discovery finds peers and remembers the ones that worked. It
+// provides candidates and dials them, while the service checks their status.
 package discovery
 
 import (
@@ -31,6 +33,7 @@ func NormalizeBootstrap(addresses []string, localOnly bool, limit int) ([]string
 	return out, nil
 }
 
+// parseBootstrap parses and checks explicit addresses, grouped by peer.
 func parseBootstrap(addresses []string, localOnly bool, limit int) ([]peer.AddrInfo, error) {
 	if len(addresses) == 0 {
 		return nil, nil
@@ -75,10 +78,12 @@ func bootstrapEndpoint(addr ma.Multiaddr) bool {
 			ip.IsUnspecified() || ip.IsMulticast() {
 			return false
 		}
+	// Names are resolved when dialing.
 	case ma.P_DNS, ma.P_DNS4, ma.P_DNS6:
 	default:
 		return false
 	}
+	// Accept only TCP or QUIC v1, without any other component.
 	if !(len(p) == 2 && p[1].Code == ma.P_TCP ||
 		len(p) == 3 && p[1].Code == ma.P_UDP && p[2].Code == ma.P_QUIC_V1) {
 		return false

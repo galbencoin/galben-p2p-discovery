@@ -1,3 +1,5 @@
+// Announcements and candidates of the local network discovery.
+
 package discovery
 
 import (

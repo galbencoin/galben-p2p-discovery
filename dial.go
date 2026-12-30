@@ -28,7 +28,9 @@ func (b *Book) lookup(ctx context.Context, h host.Host) []peer.AddrInfo {
 	return result
 }
 
-// Keep source order within each round. Read expiring addresses again at reservation time.
+// Interleave sources and put the least failed peers of each source first, so
+// that repeated failures cannot fill every round. Read expiring addresses again
+// at reservation time.
 func (b *Book) candidates(routed []peer.AddrInfo) []peer.AddrInfo {
 	b.mu.Lock()
 	b.trim()
@@ -42,10 +44,20 @@ func (b *Book) candidates(routed []peer.AddrInfo) []peer.AddrInfo {
 		}
 	}
 	sort.Slice(remembered, func(i, j int) bool { return b.items[remembered[i].ID].Success.After(b.items[remembered[j].ID].Success) })
+	failures := func(id peer.ID) int {
+		if v, known := b.items[id]; known {
+			return v.Failures
+		}
+		return b.retries[id].Failures
+	}
+	groups := [][]peer.AddrInfo{remembered, append([]peer.AddrInfo(nil), b.seeds...), discovered, routed}
+	for _, group := range groups {
+		sort.SliceStable(group, func(i, j int) bool { return failures(group[i].ID) < failures(group[j].ID) })
+	}
 	b.mu.Unlock()
 	var list []peer.AddrInfo
 	for i := range max(len(remembered), len(b.seeds), len(discovered), len(routed)) {
-		for _, group := range [][]peer.AddrInfo{remembered, b.seeds, discovered, routed} {
+		for _, group := range groups {
 			if i < len(group) {
 				list = append(list, group[i])
 			}
@@ -123,8 +135,10 @@ func (b *Book) Dial(ctx context.Context, h host.Host, target int) {
 	const parallel = 8
 	results := make(chan bool, parallel)
 	pending := 0
+	// Unresponsive peers must not hold back due retries and new candidates.
+	start := time.Now()
 	for len(list) > 0 || pending > 0 {
-		for len(list) > 0 && pending < parallel && out+pending < target && ctx.Err() == nil {
+		for len(list) > 0 && pending < parallel && out+pending < target && ctx.Err() == nil && time.Since(start) < 20*time.Second {
 			a := list[0]
 			list = list[1:]
 			if a.ID == h.ID() || h.Network().Connectedness(a.ID) == network.Connected {

@@ -44,7 +44,9 @@ The mDNS browser renews its query session every 30 seconds so that unchanged ann
 
 ## Dialing
 
-`Book.Dial` interleaves remembered peers (most recent first), bootstrap peers, mDNS candidates and DHT results. Each round tries each peer at most once, with up to eight concurrent attempts and a ten-second timeout per attempt. Pending attempts count against the outbound target. Failed peers are retried after 5 seconds. The delay doubles up to 30 minutes, with a random reduction of up to 20%. Pending retries for previously accepted peers survive restarts.
+`Book.Dial` interleaves remembered peers (most recent first), bootstrap peers, mDNS candidates and DHT results. Within each source, peers with fewer failed attempts go first. Each round tries each peer at most once, with up to eight concurrent attempts and a ten-second timeout per attempt. A round starts no new attempts after 20 seconds, so later rounds can pick up due retries and new candidates. Pending attempts count against the outbound target. Failed peers are retried after 5 seconds. The delay doubles up to 30 minutes, with a random reduction of up to 20%.
+
+Pending retries for previously accepted peers survive restarts, for at most 30 minutes after the book is opened. Explicit bootstrap peers are the exception: they are tried immediately after a restart.
 
 `Book.Remember` records a peer after a successful status exchange, with at most eight addresses. The service places an active outbound endpoint first when available. `Book.Save` syncs a private temporary file before replacing `peers.json`, then syncs the directory where supported.
 

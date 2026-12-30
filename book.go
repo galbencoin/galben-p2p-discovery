@@ -237,6 +237,13 @@ func (b *Book) load() error {
 			}
 		}
 		v.Info.Addrs = v.Info.Addrs[:min(8, len(v.Info.Addrs))]
+		// Retry explicit seeds at once. A clock change must not extend other delays.
+		if b.explicit[v.Info.ID] {
+			v.Failures = 0
+			v.Next = time.Time{}
+		} else if latest := now.Add(30 * time.Minute); v.Next.After(latest) {
+			v.Next = latest
+		}
 		list = append(list, v)
 	}
 	if invalid > 0 && b.logger != nil {

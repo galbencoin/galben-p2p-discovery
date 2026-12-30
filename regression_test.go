@@ -8,11 +8,13 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"galben.org/node/internal/protocol"
 	"github.com/libp2p/go-libp2p"
 	"github.com/libp2p/go-libp2p/core/host"
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	ma "github.com/multiformats/go-multiaddr"
 )
@@ -66,6 +68,37 @@ func TestBookRecovery(t *testing.T) {
 	}
 	if b.load() == nil {
 		t.Fatal("read error ignored")
+	}
+}
+
+func TestRetryDelayAfterRestart(t *testing.T) {
+	b := testBook(t, 3)
+	seed, pending, skewed := testCandidate(t), testCandidate(t), testCandidate(t)
+	b.explicit = map[peer.ID]bool{seed.ID: true}
+	now := time.Now()
+	soon := now.Add(10 * time.Minute)
+	data, err := json.Marshal([]item{
+		{Info: seed, Success: now, Next: now.Add(30 * time.Minute), Failures: 10},
+		{Info: pending, Success: now, Next: soon, Failures: 9},
+		{Info: skewed, Success: now, Next: now.AddDate(1, 0, 0), Failures: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(b.path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.load(); err != nil {
+		t.Fatal(err)
+	}
+	if v := b.items[pending.ID]; !v.Next.Equal(soon) || v.Failures != 9 {
+		t.Error("pending retry changed", v)
+	}
+	if v := b.items[skewed.ID]; v.Next.After(time.Now().Add(30*time.Minute)) || !v.Next.After(soon) {
+		t.Error("retry delay not capped", v)
+	}
+	if _, v, ok := b.reserve(seed); !ok || v.Failures != 1 {
+		t.Error("explicit seed kept its previous delay", v)
 	}
 }
 
@@ -146,6 +179,68 @@ type dialHost struct {
 }
 
 func (h dialHost) Connect(ctx context.Context, a peer.AddrInfo) error { return h.connect(ctx, a) }
+
+type offlineHost struct{ host.Host }
+
+func (offlineHost) ID() peer.ID              { return "self" }
+func (offlineHost) Network() network.Network { return offlineNetwork{} }
+
+type offlineNetwork struct{ network.Network }
+
+func (offlineNetwork) Conns() []network.Conn                       { return nil }
+func (offlineNetwork) Connectedness(peer.ID) network.Connectedness { return network.NotConnected }
+
+func TestDialRoundLimit(t *testing.T) {
+	b := testBook(t, 101)
+	oldest, seed := testCandidate(t), testCandidate(t)
+	b.seeds = []peer.AddrInfo{seed}
+	silent := make([]peer.AddrInfo, 100)
+	for i := range silent {
+		silent[i] = testCandidate(t)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		b.Remember(oldest)
+		time.Sleep(time.Second)
+		for _, a := range silent {
+			b.Remember(a)
+		}
+		start := time.Now()
+		calls := make(chan peer.ID, 1000)
+		h := dialHost{offlineHost{}, func(ctx context.Context, a peer.AddrInfo) error {
+			calls <- a.ID
+			if a.ID == seed.ID || a.ID == oldest.ID {
+				return errors.New("offline")
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		}}
+		var retried, reached time.Duration
+		seeds := 0
+		for time.Since(start) < 5*time.Minute && (retried == 0 || reached == 0) {
+			b.Dial(t.Context(), h, 16)
+			for len(calls) > 0 {
+				switch <-calls {
+				case seed.ID:
+					if seeds++; seeds == 2 {
+						retried = time.Since(start)
+					}
+				case oldest.ID:
+					if reached == 0 {
+						reached = time.Since(start)
+					}
+				}
+			}
+			time.Sleep(5 * time.Second)
+		}
+		// Durations include the rest of the round that made the attempt.
+		if retried == 0 || retried > time.Minute {
+			t.Error("seed retry delayed by silent peers", retried)
+		}
+		if reached == 0 || reached > 4*time.Minute {
+			t.Error("untried peer delayed by repeated failures", reached)
+		}
+	})
+}
 
 func TestDialScheduling(t *testing.T) {
 	h, err := libp2p.New(libp2p.NoListenAddrs)

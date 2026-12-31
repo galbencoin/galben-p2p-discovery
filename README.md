@@ -69,6 +69,7 @@ Discovery only finds candidates. A peer counts as accepted when `galben-p2p-serv
 | Kademlia DHT | Outbound | `go-libp2p-kad-dht` with the protocol prefix `/galben/<chain>/kad` |
 | `mdnsConnection` | Internal | `pion/mdns` server. Tests use a simulated one. |
 | File system | Outbound | `peer.key` and `peers.json` in the network data directory |
+| `*slog.Logger` in `OpenWithBootstrap` | Outbound, optional | `[p2p-discovery]` messages about the peer book and dialing, without addresses |
 
 `galben-p2p-service` is the only consumer.
 

@@ -192,6 +192,9 @@ func (b *Book) rememberMDNS(info peer.AddrInfo) {
 		v = b.retries[info.ID]
 		delete(b.retries, info.ID)
 	}
+	if v.mdns.ID == "" {
+		b.log().Debug("[p2p-discovery] mDNS candidate found", "peer_id", info.ID.String(), "address_count", len(info.Addrs))
+	}
 	v.mdns = info
 	v.mdnsSeen = time.Now()
 	b.items[info.ID] = v
@@ -259,9 +262,16 @@ func (b *Book) StartMDNS(parent context.Context, h host.Host, c protocol.Network
 			}
 		}
 	})
-	if err := m.browse(ctx, func(session context.Context) error { return conn.Browse(session, service) }, 30*time.Second); err != nil {
+	if err := m.browse(ctx, func(session context.Context) error {
+		err := conn.Browse(session, service)
+		if err != nil {
+			b.log().Debug("[p2p-discovery] mDNS query failed")
+		}
+		return err
+	}, 30*time.Second); err != nil {
 		return nil, errors.Join(errors.New("P2P mDNS could not start multicast discovery"), m.Close())
 	}
+	b.log().Debug("[p2p-discovery] mDNS announcement started", "interfaces", len(ifaces), "address_count", len(addrs))
 	return m, nil
 }
 

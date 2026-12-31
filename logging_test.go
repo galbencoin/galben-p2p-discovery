@@ -41,8 +41,8 @@ func TestDialRetryLogging(t *testing.T) {
 	defer book.DHT.Close()
 	book.seeds = []peer.AddrInfo{{ID: id, Addrs: []ma.Multiaddr{ma.StringCast("/ip4/127.0.0.1/tcp/1")}}}
 	book.Dial(ctx, h, 1)
-	if book.retries[id].Failures != 1 || !strings.Contains(logs.String(), "retry scheduled") ||
-		!strings.Contains(logs.String(), id.String()) || !strings.Contains(logs.String(), "next_retry") {
+	if book.retries[id].Failures != 1 || !strings.Contains(logs.String(), "[p2p-discovery] Peer dial failed; retry scheduled") ||
+		!strings.Contains(logs.String(), id.String()) || !strings.Contains(logs.String(), "next_retry") || strings.Contains(logs.String(), "/ip4/") {
 		t.Fatal(book.retries[id], logs.String())
 	}
 	before := logs.String()

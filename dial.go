@@ -27,6 +27,7 @@ func (b *Book) lookup(ctx context.Context, h host.Host) []peer.AddrInfo {
 	for _, id := range ids {
 		result = append(result, h.Peerstore().PeerInfo(id))
 	}
+	b.log().Debug("[p2p-discovery] DHT lookup completed", "peers", len(result), "routing_table", b.DHT.RoutingTable().Size(), "duration", time.Since(b.lastQuery).Round(time.Millisecond))
 	return result
 }
 
@@ -152,6 +153,13 @@ func (b *Book) Dial(ctx context.Context, h host.Host, target int) {
 	pending := 0
 	// Unresponsive peers must not hold back due retries and new candidates.
 	start := time.Now()
+	candidates, attempted, before := len(list), 0, out
+	defer func() {
+		// A round without due candidates repeats every few seconds.
+		if attempted != 0 {
+			b.log().Debug("[p2p-discovery] Dial round completed", "candidates", candidates, "attempted", attempted, "connected", out-before, "outbound", out, "target", target, "duration", time.Since(start).Round(time.Millisecond))
+		}
+	}()
 	for len(list) > 0 || pending > 0 {
 		for len(list) > 0 && pending < parallel && out+pending < target && ctx.Err() == nil && time.Since(start) < 20*time.Second {
 			a := list[0]
@@ -168,12 +176,15 @@ func (b *Book) Dial(ctx context.Context, h host.Host, target int) {
 				continue
 			}
 			pending++
+			attempted++
 			go func() {
 				t, cancel := context.WithTimeout(ctx, 10*time.Second)
 				err := h.Connect(t, a)
 				cancel()
 				if err != nil && b.logger != nil && ctx.Err() == nil {
-					b.logger.Debug("Peer dial failed; retry scheduled", "peer_id", a.ID.String(), "attempt", v.Failures, "next_retry", v.Next.UTC())
+					b.logger.Debug("[p2p-discovery] Peer dial failed; retry scheduled", "peer_id", a.ID.String(), "attempt", v.Failures, "next_retry", v.Next.UTC())
+				} else if err == nil {
+					b.log().Debug("[p2p-discovery] Peer dialed", "peer_id", a.ID.String(), "attempt", v.Failures)
 				}
 				results <- err == nil
 			}()

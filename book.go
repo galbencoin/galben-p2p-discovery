@@ -140,6 +140,7 @@ func OpenWithBootstrap(ctx context.Context, h host.Host, dir string, c protocol.
 	if e = b.load(); e != nil {
 		return nil, fmt.Errorf("load peer book: %w", e)
 	}
+	b.log().Info("[p2p-discovery] Peer book loaded", "known_peers", len(b.items), "limit", limit, "bootstrap_peers", len(b.seeds))
 	// Local mode uses configured and remembered loopback peers, never the DHT.
 	if b.localOnly {
 		return b, nil
@@ -175,6 +176,7 @@ func OpenWithBootstrap(ctx context.Context, h host.Host, dir string, c protocol.
 		b.DHT.Close()
 		return nil, e
 	}
+	b.log().Debug("[p2p-discovery] DHT started", "bootstrap_peers", len(dhtSeeds))
 	return b, nil
 }
 
@@ -197,7 +199,7 @@ func (b *Book) load() error {
 			return fmt.Errorf("preserve corrupt peer book: %w", err)
 		}
 		if b.logger != nil {
-			b.logger.Warn("Moved invalid peer book to peers.json.corrupt")
+			b.logger.Warn("[p2p-discovery] Moved invalid peer book to peers.json.corrupt")
 		}
 		return nil
 	}
@@ -230,7 +232,7 @@ func (b *Book) load() error {
 		list = append(list, v)
 	}
 	if invalid > 0 && b.logger != nil {
-		b.logger.Warn("Skipped invalid peer book entries", "count", invalid)
+		b.logger.Warn("[p2p-discovery] Skipped invalid peer book entries", "count", invalid)
 	}
 	// Keep the best entries if the limit is now lower.
 	sort.Slice(list, func(i, j int) bool {
@@ -274,6 +276,9 @@ func (b *Book) Remember(a peer.AddrInfo) {
 	}
 	a.Addrs = a.Addrs[:min(8, len(a.Addrs))]
 	v := b.items[a.ID]
+	if v.Success.IsZero() {
+		b.log().Debug("[p2p-discovery] Peer added to the book", "peer_id", a.ID.String(), "dialed", dialed, "known_peers", len(b.items), "limit", b.limit)
+	}
 	v.Info = a
 	v.Success = time.Now()
 	v.Failures = 0
@@ -317,6 +322,7 @@ func (b *Book) trim() {
 	}
 	if len(b.items) > b.limit && oldest != "" {
 		delete(b.items, oldest)
+		b.log().Debug("[p2p-discovery] Peer removed from a full book", "peer_id", oldest.String(), "limit", b.limit)
 	}
 }
 
@@ -345,5 +351,8 @@ func (b *Book) Save() error {
 		return e
 	}
 	_, e = files.Publish(b.path, ".peers-", raw, true)
+	if e == nil {
+		b.log().Debug("[p2p-discovery] Peer book saved", "peers", len(list), "bytes", len(raw))
+	}
 	return e
 }

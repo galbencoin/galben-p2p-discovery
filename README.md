@@ -95,7 +95,7 @@ import (
 
 // connect loads the known peers and opens up to eight outbound connections.
 func connect(ctx context.Context, h host.Host, dir string, net protocol.NetworkConfig) (err error) {
-	book, err := discovery.Open(ctx, h, dir, net, 5000)
+	book, err := discovery.OpenWithBootstrap(ctx, h, dir, net, 5000, false, nil, nil)
 	if err != nil {
 		return err
 	}

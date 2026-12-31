@@ -56,7 +56,7 @@ func TestLocalBook(t *testing.T) {
 	oldSeeds := bootstrap[protocol.TestNetwork]
 	bootstrap[protocol.TestNetwork] = []string{external.String() + "/p2p/" + other.String()}
 	defer func() { bootstrap[protocol.TestNetwork] = oldSeeds }()
-	b, err := OpenWithPolicy(ctx, h, dir, protocol.NetworkConfig{Mode: protocol.TestNetwork}, 10, true, nil)
+	b, err := OpenWithBootstrap(ctx, h, dir, protocol.NetworkConfig{Mode: protocol.TestNetwork}, 10, true, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

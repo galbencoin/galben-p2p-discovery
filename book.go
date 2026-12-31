@@ -152,21 +152,6 @@ type Book struct {
 	DHT       *dht.IpfsDHT
 }
 
-// Open opens the book without a logger.
-func Open(ctx context.Context, h host.Host, dir string, c protocol.NetworkConfig, limit int) (*Book, error) {
-	return OpenWithLogger(ctx, h, dir, c, limit, nil)
-}
-
-// OpenWithLogger opens the book in normal mode.
-func OpenWithLogger(ctx context.Context, h host.Host, dir string, c protocol.NetworkConfig, limit int, logger *slog.Logger) (*Book, error) {
-	return OpenWithPolicy(ctx, h, dir, c, limit, false, logger)
-}
-
-// OpenWithPolicy opens the book and allows local-only mode.
-func OpenWithPolicy(ctx context.Context, h host.Host, dir string, c protocol.NetworkConfig, limit int, localOnly bool, logger *slog.Logger) (*Book, error) {
-	return OpenWithBootstrap(ctx, h, dir, c, limit, localOnly, logger, nil)
-}
-
 // OpenWithBootstrap loads the saved peers, adds the bootstrap ones and joins
 // the DHT of the network.
 func OpenWithBootstrap(ctx context.Context, h host.Host, dir string, c protocol.NetworkConfig, limit int, localOnly bool, logger *slog.Logger, addresses []string) (*Book, error) {

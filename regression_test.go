@@ -420,7 +420,7 @@ func TestDHTChainAndQueryInterval(t *testing.T) {
 		t.Cleanup(func() { h.Close() })
 		c := protocol.NetworkConfig{Mode: protocol.CompiledNetworkMode}
 		c.ChainID[0] = chain
-		b, err := Open(ctx, h, t.TempDir(), c, 10)
+		b, err := OpenWithBootstrap(ctx, h, t.TempDir(), c, 10, false, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -34,7 +34,7 @@ func TestDialRetryLogging(t *testing.T) {
 	}
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	book, err := OpenWithLogger(ctx, h, t.TempDir(), protocol.NetworkConfig{Mode: protocol.CompiledNetworkMode}, 10, logger)
+	book, err := OpenWithBootstrap(ctx, h, t.TempDir(), protocol.NetworkConfig{Mode: protocol.CompiledNetworkMode}, 10, false, logger, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

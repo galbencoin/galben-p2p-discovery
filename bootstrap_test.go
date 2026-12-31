@@ -140,7 +140,7 @@ func TestExplicitSeedRetryAndSelf(t *testing.T) {
 	if err := book.Save(); err != nil {
 		t.Fatal(err)
 	}
-	reopened, err := OpenWithPolicy(ctx, h, filepath.Dir(book.path), protocol.NetworkConfig{Mode: protocol.TestNetwork}, 2, true, nil)
+	reopened, err := OpenWithBootstrap(ctx, h, filepath.Dir(book.path), protocol.NetworkConfig{Mode: protocol.TestNetwork}, 2, true, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

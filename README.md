@@ -48,7 +48,7 @@ The mDNS browser renews its query session every 30 seconds so that unchanged ann
 
 Pending retries for previously accepted peers survive restarts, for at most 30 minutes after the book is opened. Explicit bootstrap peers are the exception: they are tried immediately after a restart.
 
-`Book.Remember` records a peer after a successful status exchange, with at most eight addresses. The service places an active outbound endpoint first when available. The book also records whether this node has dialed the peer, because inbound peers choose the addresses they announce. When the book is full, peers that were never dialed are removed first, and then the oldest ones. `Book.Save` syncs a private temporary file before replacing `peers.json`, then syncs the directory where supported.
+`Book.Remember` records a peer after a successful status exchange, with at most eight addresses. The service places an active outbound endpoint first when available. The book also records whether this node has dialed the peer, because inbound peers choose the addresses they announce. When the book is full, peers that were never dialed are removed first, and then the oldest ones. `Book.Save` syncs a private temporary file before replacing `peers.json`, then syncs the directory, except on Windows.
 
 ## Flow
 

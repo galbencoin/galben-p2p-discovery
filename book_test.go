@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"galben.org/node/internal/storage/files"
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"os"
@@ -62,31 +63,22 @@ func TestIdentityInterruptedPublication(t *testing.T) {
 			}
 			stop := errors.New("interrupted")
 			var staged crypto.PrivKey
-			_, e := identity(dir, func(tmp, dst string) error {
-				if filepath.Dir(tmp) != dir || dst != path {
-					t.Fatal("unexpected publication paths")
+			_, e := identity(dir, func(dst, prefix string, b []byte, replace bool) (bool, error) {
+				if dst != path || replace {
+					t.Fatal("unexpected publication")
 				}
-				info, err := os.Stat(tmp)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
-					t.Fatal("unexpected key permissions", info.Mode())
-				}
-				b, err := os.ReadFile(tmp)
-				if err != nil {
-					t.Fatal(err)
-				}
+				var err error
 				staged, err = crypto.UnmarshalPrivateKey(b)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if stage == "after" {
-					if err = os.Link(tmp, dst); err != nil {
-						t.Fatal(err)
-					}
+				if stage == "before" {
+					return false, stop
 				}
-				return stop
+				if _, err = files.Publish(dst, prefix, b, replace); err != nil {
+					t.Fatal(err)
+				}
+				return true, stop
 			})
 			if !errors.Is(e, stop) {
 				t.Fatal("expected interruption", e)
@@ -138,11 +130,11 @@ func TestConcurrentIdentity(t *testing.T) {
 		done.Go(func() {
 			var e error
 			reached := false
-			keys[i], e = identity(dir, func(tmp, dst string) error {
+			keys[i], e = identity(dir, func(dst, prefix string, b []byte, replace bool) (bool, error) {
 				reached = true
 				ready.Done()
 				ready.Wait()
-				return os.Link(tmp, dst)
+				return files.Publish(dst, prefix, b, replace)
 			})
 			if !reached {
 				ready.Done()

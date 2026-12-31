@@ -6,19 +6,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"sort"
 	"sync"
-	"syscall"
 	"time"
 
 	"galben.org/node/internal/p2p/peers"
 	"galben.org/node/internal/protocol"
+	"galben.org/node/internal/storage/files"
 	dht "github.com/libp2p/go-libp2p-kad-dht"
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/host"
@@ -32,11 +30,11 @@ var bootstrap = map[protocol.NetworkMode][]string{protocol.TestNetwork: {}, prot
 
 // Identity loads the private key of the node, or creates it on first use.
 func Identity(dir string) (crypto.PrivKey, error) {
-	return identity(dir, os.Link)
+	return identity(dir, files.Publish)
 }
 
-// identity is Identity with a replaceable link function for tests.
-func identity(dir string, link func(string, string) error) (crypto.PrivKey, error) {
+// identity is Identity with a replaceable publication for tests.
+func identity(dir string, publish func(string, string, []byte, bool) (bool, error)) (crypto.PrivKey, error) {
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return nil, e
 	}
@@ -56,58 +54,22 @@ func identity(dir string, link func(string, string) error) (crypto.PrivKey, erro
 	if e != nil {
 		return nil, e
 	}
-	// Write to a temporary file first, so that a partial key is never
-	// published.
-	f, e := os.CreateTemp(dir, ".peer.key-*")
-	if e != nil {
-		return nil, e
-	}
-	n, e := f.Write(b)
-	if e == nil && n != len(b) {
-		e = io.ErrShortWrite
-	}
-	if e == nil {
-		e = f.Sync()
-	}
-	if e = errors.Join(e, f.Close()); e != nil {
-		return nil, errors.Join(e, os.Remove(f.Name()))
-	}
-
-	// Link publishes the closed file without replacing a concurrent winner.
-	e = link(f.Name(), path)
-	cleanup := os.Remove(f.Name())
-	if e != nil && !os.IsExist(e) {
-		return nil, errors.Join(e, cleanup)
-	}
-	if err := errors.Join(cleanup, syncIdentityDir(dir)); err != nil {
-		return nil, err
-	}
-	// Another process created the key first, so use that one.
-	if e != nil {
-		b, e = os.ReadFile(path)
+	// This never replaces the key of a concurrent winner.
+	if _, e = publish(path, ".peer.key-", b, false); !errors.Is(e, os.ErrExist) {
 		if e != nil {
 			return nil, e
 		}
-		return crypto.UnmarshalPrivateKey(b)
+		return k, nil
 	}
-	return k, nil
-}
-
-// syncIdentityDir makes the new directory entry durable. Some file systems do
-// not support it, which is not an error.
-func syncIdentityDir(dir string) error {
-	if runtime.GOOS == "windows" {
-		return nil
+	// Another process created the key first, so use that one.
+	if e = files.SyncDir(dir); e != nil {
+		return nil, e
 	}
-	d, e := os.Open(dir)
+	b, e = os.ReadFile(path)
 	if e != nil {
-		return e
+		return nil, e
 	}
-	e = d.Sync()
-	if errors.Is(e, errors.ErrUnsupported) || errors.Is(e, syscall.EINVAL) {
-		e = nil
-	}
-	return errors.Join(e, d.Close())
+	return crypto.UnmarshalPrivateKey(b)
 }
 
 // item is what the book knows about a peer. Exported fields are saved in
@@ -382,20 +344,6 @@ func (b *Book) Save() error {
 	if e != nil {
 		return e
 	}
-	dir := filepath.Dir(b.path)
-	f, e := os.CreateTemp(dir, ".peers-*")
-	if e != nil {
-		return e
-	}
-	defer os.Remove(f.Name())
-	if _, e = f.Write(raw); e == nil {
-		e = f.Sync()
-	}
-	if e = errors.Join(e, f.Close()); e != nil {
-		return e
-	}
-	if e = os.Rename(f.Name(), b.path); e != nil {
-		return e
-	}
-	return syncIdentityDir(dir)
+	_, e = files.Publish(b.path, ".peers-", raw, true)
+	return e
 }

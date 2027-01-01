@@ -3,7 +3,7 @@ module galben.org/node/internal/p2p/discovery
 go 1.27.4
 
 require (
-	galben.org/node/internal/p2p/peers v1.0.1-0.20270101015547-8a0d8532bb7a
+	galben.org/node/internal/p2p/peers v1.0.1-0.20270101155747-d944d20062b1
 	galben.org/node/internal/protocol v1.0.1-0.20270101015206-aecc7d5c8f42
 	galben.org/node/internal/storage v1.0.1-0.20270101014849-add93fe538cb
 	github.com/libp2p/go-libp2p v0.55.0
@@ -19,7 +19,7 @@ require (
 	filippo.io/keygen v1.0.0 // indirect
 	galben.org/node/internal/block v1.0.1-0.20270101015313-cbb207772e9b // indirect
 	galben.org/node/internal/chain v1.0.1-0.20270101015159-5df84777b3e8 // indirect
-	galben.org/node/internal/config v1.0.1-0.20270101015529-65d86842a140 // indirect
+	galben.org/node/internal/config v1.0.1-0.20270101155553-e4a0b36febcd // indirect
 	galben.org/node/internal/crypto v1.0.1-0.20270101014736-499d1e38bf08 // indirect
 	galben.org/node/internal/identity v1.0.1-0.20270101015053-b35555e48c38 // indirect
 	galben.org/node/internal/monetary v1.0.1-0.20270101014800-dee34fb02609 // indirect

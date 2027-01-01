@@ -31,7 +31,10 @@ var bootstrap = map[protocol.NetworkMode][]string{
 		"/dns4/testnet-seed1.galben.org/tcp/28444/p2p/12D3KooWFbsZBTgUBjecXn1Nmm3oECH8f7Cs4GsUhG6A216Awnuk",
 		"/dns4/testnet-seed1.galben.org/udp/28444/quic-v1/p2p/12D3KooWFbsZBTgUBjecXn1Nmm3oECH8f7Cs4GsUhG6A216Awnuk",
 	},
-	protocol.ProductionNetwork: {},
+	protocol.ProductionNetwork: {
+		"/dns4/seed1.galben.org/tcp/28444/p2p/12D3KooWNefbg2QxeMW5BBNVQHDxpBj9RwwiCFVwd2rWHNZCKwkB",
+		"/dns4/seed1.galben.org/udp/28444/quic-v1/p2p/12D3KooWNefbg2QxeMW5BBNVQHDxpBj9RwwiCFVwd2rWHNZCKwkB",
+	},
 }
 
 // Identity loads the private key of the node, or creates it on first use.

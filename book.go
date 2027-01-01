@@ -28,8 +28,8 @@ import (
 // Populate these lists with deployed multiaddresses including /p2p/<PeerId>.
 var bootstrap = map[protocol.NetworkMode][]string{
 	protocol.TestNetwork: {
-		"/dns4/seed1.galben.org/tcp/28444/p2p/12D3KooWFbsZBTgUBjecXn1Nmm3oECH8f7Cs4GsUhG6A216Awnuk",
-		"/dns4/seed1.galben.org/udp/28444/quic-v1/p2p/12D3KooWFbsZBTgUBjecXn1Nmm3oECH8f7Cs4GsUhG6A216Awnuk",
+		"/dns4/testnet-seed1.galben.org/tcp/28444/p2p/12D3KooWFbsZBTgUBjecXn1Nmm3oECH8f7Cs4GsUhG6A216Awnuk",
+		"/dns4/testnet-seed1.galben.org/udp/28444/quic-v1/p2p/12D3KooWFbsZBTgUBjecXn1Nmm3oECH8f7Cs4GsUhG6A216Awnuk",
 	},
 	protocol.ProductionNetwork: {},
 }
